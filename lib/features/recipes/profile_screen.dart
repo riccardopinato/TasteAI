@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_settings_controller.dart';
+import '../../widgets/factory_legal_information_tile.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../data/premium/premium_controller.dart';
 import '../../data/sync/profile_sync_controller.dart';
@@ -291,6 +292,8 @@ class _ProfileBody extends StatelessWidget {
             ],
           ),
         ),
+        const SizedBox(height: 14),
+        const Card(child: FactoryLegalInformationTile()),
       ],
     );
   }
