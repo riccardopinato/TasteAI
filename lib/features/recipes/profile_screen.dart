@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_settings_controller.dart';
-import '../../widgets/factory_legal_information_tile.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../data/premium/premium_controller.dart';
 import '../../data/sync/profile_sync_controller.dart';
 import '../../domain/account/google_account_controller.dart';
+import '../../widgets/factory_legal_information_tile.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({
