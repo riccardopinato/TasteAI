@@ -78,3 +78,7 @@ The remaining external configuration gates are documented in `docs/RELEASE_CHECK
 ## Template Notion — ricerca
 
 [Apri il catalogo di TasteAI](docs/TEMPLATE_NOTION/README.md). Riferimenti di design e funzionalità, non template Notion importati né acquisti attivi.
+
+## Factory Release Kit v1
+
+[Manifest e gate della pubblicazione](release-kit/README.md) (inventario e controllo CI, non certificazione Store).
