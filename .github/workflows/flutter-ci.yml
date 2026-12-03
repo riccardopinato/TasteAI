@@ -105,6 +105,60 @@ jobs:
           echo "Web:"
           du -sh build/web
 
+      # Evidence-only QA build. These artifacts are NOT production-signed or Store Ready.
+      - name: Phase 3 QA Android permission and SDK evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/tasteai-phase3-qa"
+          mkdir -p "$OUT"
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          AAB="build/app/outputs/bundle/release/app-release.aab"
+          test -s "$APK"
+          test -s "$AAB"
+          cp "$APK" "$OUT/TasteAI-QA-arm64.apk"
+          cp "$AAB" "$OUT/TasteAI-QA.aab"
+          sha256sum "$OUT/TasteAI-QA-arm64.apk" "$OUT/TasteAI-QA.aab" > "$OUT/SHA256SUMS.txt"
+
+          AAPT2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$AAPT2"
+          test -x "$APKSIGNER"
+          "$AAPT2" dump permissions "$APK" > "$OUT/APK_PERMISSIONS.txt"
+          "$APKSIGNER" verify --print-certs "$APK" > "$OUT/APK_SIGNER_QA.txt"
+
+          REPORT="$(find build/app android/app -type f -path '*/outputs/logs/manifest-merger-release-report.txt' -print -quit 2>/dev/null || true)"
+          if [ -n "$REPORT" ]; then
+            cp "$REPORT" "$OUT/MANIFEST_MERGER_RELEASE.txt"
+            MERGER_STATUS="CAPTURED"
+          else
+            printf '%s\n' 'NOT_VERIFIED: Android manifest merger report unavailable' > "$OUT/MANIFEST_MERGER_MISSING.txt"
+            MERGER_STATUS="NOT_VERIFIED"
+          fi
+          (cd android && ./gradlew :app:dependencies --configuration releaseRuntimeClasspath --no-daemon) > "$OUT/GRADLE_RELEASE_RUNTIME.txt"
+          cp pubspec.lock "$OUT/pubspec.lock"
+
+          {
+            echo "purpose=QA_ONLY_NON_PRODUCTION"
+            echo "data_safety=NOT_VERIFIED"
+            echo "source_sha=$(git rev-parse HEAD)"
+            echo "workflow_sha=$GITHUB_SHA"
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "run_attempt=$GITHUB_RUN_ATTEMPT"
+            echo "variant=release-built-without-production-provider-secrets"
+            echo "merger_report=$MERGER_STATUS"
+            echo "artifact_apk=TasteAI-QA-arm64.apk"
+            echo "artifact_aab=TasteAI-QA.aab"
+          } > "$OUT/PROVENANCE.txt"
+
+      - name: Upload Phase 3 QA artifacts and evidence (not a release)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TasteAI-phase3-qa-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/tasteai-phase3-qa/
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Persist Flutter platform scaffolding
         if: github.ref == 'refs/heads/tasteai-flutter-v0.13-final-polish'
         shell: bash
