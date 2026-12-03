@@ -5,6 +5,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../data/premium/premium_controller.dart';
 import '../../data/sync/profile_sync_controller.dart';
 import '../../domain/account/google_account_controller.dart';
+import '../../widgets/factory_legal_information_tile.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({
@@ -291,6 +292,8 @@ class _ProfileBody extends StatelessWidget {
             ],
           ),
         ),
+        const SizedBox(height: 14),
+        const Card(child: FactoryLegalInformationTile()),
       ],
     );
   }
