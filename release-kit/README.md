@@ -28,3 +28,10 @@ Nessuna dichiarazione giuridica, runtime o Store è certificata dal solo manifes
 AppLab, test Android/Flutter, QA su dispositivi fisici, Play Store e policy legali rimangono prove separate.
 
 App main prima dell'adozione: `2e6cb127a081365efe565d5f0b8ad1435c2fe4ba`; non usare questo SHA come firma, artifact o validazione runtime.
+
+## Google Play preparation — 09/12/2026
+
+- [Conservative Play listing IT/EN](../docs/PLAY_LISTING_DRAFT.md)
+- [Play reviewer + account deletion planning](../docs/PLAY_REVIEWER_AND_ACCOUNT_DELETION.md)
+
+Nessun URL esterno fittizio, account demo, prodotto Plus o PASS dichiarato: restano da verificare OAuth, Google Drive, RevenueCat, Privacy HTTPS, cancellazione utenti e device QA.
