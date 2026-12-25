@@ -271,21 +271,41 @@ class _IndexedRecipeDocument {
 }
 
 String recipeIndexSignature(Iterable<Recipe> recipes, int catalogVersion) {
-  final List<Recipe> sorted = recipes.toList(growable: false)
-    ..sort((Recipe a, Recipe b) => a.id.compareTo(b.id));
-  final String source = <String>[
-    catalogVersion.toString(),
-    for (final Recipe recipe in sorted)
-      <String>[
+  // Include every field that contributes to postings or ranked documents,
+  // preserving insertion order (prefix search has a traversal cap).
+  // Version the derived index signature so legacy snapshots rebuild safely.
+  final String source = jsonEncode(<Object?>[
+    2,
+    catalogVersion,
+    for (final Recipe recipe in recipes)
+      <Object?>[
         recipe.id,
         recipe.slug,
         recipe.status,
-        recipe.localized.values.map((LocalizedRecipeText text) => text.title).join('|'),
-        recipe.ingredients.map((RecipeIngredient item) => item.ingredientId).join('|'),
-        recipe.tags.join('|'),
-        recipe.techniques.join('|'),
-      ].join('~'),
-  ].join('||');
+        <Object?>[
+          for (final entry in recipe.localized.entries)
+            <Object?>[
+              entry.key,
+              entry.value.title,
+              entry.value.summary,
+              entry.value.chefTips,
+              entry.value.instructions,
+            ],
+        ],
+        <Object?>[
+          for (final ingredient in recipe.ingredients)
+            <Object?>[ingredient.ingredientId, ingredient.localizedNames],
+        ],
+        recipe.searchAliases,
+        recipe.tags,
+        recipe.techniques,
+        recipe.category,
+        recipe.difficulty,
+        recipe.subcategories,
+        recipe.diets,
+        recipe.allergens,
+      ],
+  ]);
 
   int hash = 0x811c9dc5;
   for (final int codeUnit in source.codeUnits) {
