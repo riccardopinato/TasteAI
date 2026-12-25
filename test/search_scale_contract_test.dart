@@ -26,7 +26,7 @@ class MemoryStore implements AppPreferencesStore {
   }
 }
 
-Recipe _recipe(int index) {
+Recipe _recipe(int index, {String alias = 'originalflavor'}) {
   final String uniqueIngredient = 'ingredient' + index.toString();
   return Recipe(
     id: 'R_' + index.toString(),
@@ -47,6 +47,7 @@ Recipe _recipe(int index) {
         imperial: IngredientAmount(raw: uniqueIngredient),
       ),
     ],
+    searchAliases: <String>[alias],
     category: 'main_course',
     times: const RecipeTimes(
       prepMinutes: 5,
@@ -61,6 +62,26 @@ Recipe _recipe(int index) {
 }
 
 void main() {
+  test('changed alias invalidates a same-version persistent index', () async {
+    final store = MemoryStore();
+    final first = UnifiedRecipeRetrievalService(preferencesStore: store);
+    await first.initialize(recipes: [_recipe(1)], catalogVersion: 13);
+    expect(
+      first.search(const RecipeRetrievalQuery(text: 'originalflavor')).single.recipe.id,
+      'R_1',
+    );
+    final second = UnifiedRecipeRetrievalService(preferencesStore: store);
+    await second.initialize(
+      recipes: [_recipe(1, alias: 'updatedflavor')],
+      catalogVersion: 13,
+    );
+    expect(
+      second.search(const RecipeRetrievalQuery(text: 'updatedflavor')).single.recipe.id,
+      'R_1',
+    );
+    expect(second.search(const RecipeRetrievalQuery(text: 'originalflavor')), isEmpty);
+  });
+
   test('unified retrieval remains correct with a 1500 recipe catalog', () async {
     final UnifiedRecipeRetrievalService service =
         UnifiedRecipeRetrievalService(
