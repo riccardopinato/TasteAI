@@ -1,12 +1,16 @@
 # TasteAI Web Preview
 
-The Flutter Web release is published by GitHub Actions to the `gh-pages` branch.
+Ordinary GitHub Actions pushes build the Flutter Web preview without publishing it. The existing public `gh-pages` branch changes only through a separately owner-authorized manual deployment of a reviewed `main` commit.
 
 Stable target URL:
 
 `https://riccardopinato.github.io/TasteAI/`
 
-The workflow does not upload a generic Actions artifact. It force-updates the dedicated `gh-pages` Git branch, avoiding routine artifact-storage accumulation.
+The workflow does not upload a generic Actions artifact. Its existing dedicated `gh-pages` force-update is reserved for manual deployment only; automatic build runs never execute it. No branch setting, existing public release or historical artifact is changed by the build-only path.
+
+## Manual deployment (separate authorization)
+
+Dispatch `TasteAI Web Preview` on `main` only after explicit owner authorization and the relevant source, CI and release gates. Enter the complete reviewed commit SHA as `expected_source_sha`; the workflow rejects a ref or checkout mismatch before build/publish. Do not dispatch merely to validate source.
 
 ## One-time GitHub Pages setting
 
