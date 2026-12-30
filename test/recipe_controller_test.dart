@@ -41,6 +41,25 @@ class FakePreferencesStore implements AppPreferencesStore {
       searchIndex = encodedIndex;
 }
 
+class UnavailableSearchCacheStore extends FakePreferencesStore {
+  UnavailableSearchCacheStore({required this.failRead});
+
+  final bool failRead;
+  int saveAttempts = 0;
+
+  @override
+  Future<String?> loadRecipeSearchIndex() async {
+    if (failRead) throw StateError('search cache unreadable');
+    return super.loadRecipeSearchIndex();
+  }
+
+  @override
+  Future<void> saveRecipeSearchIndex(String encodedIndex) async {
+    saveAttempts++;
+    throw StateError('optional search cache write rejected');
+  }
+}
+
 class DelayedFavoritesStore extends FakePreferencesStore {
   final List<Set<String>> writes = <Set<String>>[];
   final List<Completer<void>> gates = <Completer<void>>[];
@@ -295,6 +314,42 @@ void main() {
 
     expect(result?.id, 'eco');
   });
+
+  for (final bool failRead in <bool>[true, false]) {
+    test('local catalog and search survive optional cache failure ($failRead)', () async {
+      final UnavailableSearchCacheStore store =
+          UnavailableSearchCacheStore(failRead: failRead)
+            ..favorites = <String>{'zucchine'}
+            ..searchIndex = failRead ? 'unread prior cache' : null;
+      final RecipeController controller = RecipeController(
+        preferencesStore: store,
+        catalogLoader: () async => RecipeCatalog(
+          schemaVersion: 2,
+          catalogVersion: 2,
+          recipes: <Recipe>[
+            _recipe('zucchine', ingredients: <String>['Pasta', 'Zucchine']),
+            _recipe('pomodoro', ingredients: <String>['Pasta', 'Pomodoro']),
+          ],
+        ),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+
+      expect(controller.loading, isFalse);
+      expect(controller.error, isNull);
+      expect(controller.searchReady, isTrue);
+      expect(controller.recipes.map((recipe) => recipe.id),
+          <String>['zucchine', 'pomodoro']);
+      expect(controller.favoriteIds, <String>{'zucchine'});
+      expect(controller.searchRecipes(
+        query: 'pasta zucch',
+        languageCode: 'it',
+      ).map((hit) => hit.recipe.id), <String>['zucchine']);
+      expect(store.saveAttempts, failRead ? 0 : 1);
+      expect(store.searchIndex, failRead ? 'unread prior cache' : null);
+    });
+  }
 
   test('controller search uses the unified full-text index', () async {
     final FakePreferencesStore store = FakePreferencesStore();

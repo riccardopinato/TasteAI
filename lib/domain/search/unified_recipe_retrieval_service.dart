@@ -69,7 +69,15 @@ class UnifiedRecipeRetrievalService {
     };
 
     final String signature = recipeIndexSignature(recipes, catalogVersion);
-    final String? cached = await _preferencesStore.loadRecipeSearchIndex();
+    String? cached;
+    bool cacheReadable = true;
+    try {
+      cached = await _preferencesStore.loadRecipeSearchIndex();
+    } catch (_) {
+      // The persisted index is derived, not the recipe catalog. An unreadable
+      // cache must not hide valid local recipes or be overwritten implicitly.
+      cacheReadable = false;
+    }
     final FullTextRecipeIndex? restored = cached == null
         ? null
         : FullTextRecipeIndex.restore(
@@ -79,8 +87,14 @@ class UnifiedRecipeRetrievalService {
           );
 
     _index = restored ?? FullTextRecipeIndex.build(recipes);
-    if (restored == null) {
-      await _preferencesStore.saveRecipeSearchIndex(_index!.encodeSnapshot(signature));
+    if (restored == null && cacheReadable) {
+      final String snapshot = _index!.encodeSnapshot(signature);
+      try {
+        await _preferencesStore.saveRecipeSearchIndex(snapshot);
+      } catch (_) {
+        // The freshly built index remains authoritative for this session.
+        // A later initialization may retry the optional cache persistence.
+      }
     }
   }
 
