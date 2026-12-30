@@ -1,9 +1,25 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/design/responsive.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../domain/recipe/recipe.dart';
 import '../../domain/search/local_recipe_nearest_neighbors.dart';
+
+Future<void> _toggleFavorite(
+  BuildContext context,
+  FutureOr<void> Function() action,
+) async {
+  try {
+    await action();
+  } catch (_) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(AppStrings.of(context).favoriteSaveError)),
+    );
+  }
+}
 
 class RecipeCard extends StatelessWidget {
   const RecipeCard({
@@ -19,7 +35,7 @@ class RecipeCard extends StatelessWidget {
   final String languageCode;
   final bool favorite;
   final VoidCallback onOpen;
-  final VoidCallback onToggleFavorite;
+  final FutureOr<void> Function() onToggleFavorite;
 
   @override
   Widget build(BuildContext context) {
@@ -49,7 +65,7 @@ class RecipeCard extends StatelessWidget {
                     ),
                   ),
                   IconButton(
-                    onPressed: onToggleFavorite,
+                    onPressed: () => _toggleFavorite(context, onToggleFavorite),
                     icon: Icon(
                       favorite
                           ? Icons.favorite
@@ -131,7 +147,7 @@ class RecipeDetailPage extends StatelessWidget {
   final String languageCode;
   final bool metricUnits;
   final bool favorite;
-  final VoidCallback onToggleFavorite;
+  final FutureOr<void> Function() onToggleFavorite;
   final List<RelatedRecipeHit> related;
   final ValueChanged<Recipe>? onOpenRelated;
 
@@ -150,7 +166,7 @@ class RecipeDetailPage extends StatelessWidget {
         ),
         actions: <Widget>[
           IconButton(
-            onPressed: onToggleFavorite,
+            onPressed: () => _toggleFavorite(context, onToggleFavorite),
             icon: Icon(
               favorite ? Icons.favorite : Icons.favorite_border,
             ),

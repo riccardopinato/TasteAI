@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -38,6 +39,42 @@ class FakePreferencesStore implements AppPreferencesStore {
   @override
   Future<void> saveRecipeSearchIndex(String encodedIndex) async =>
       searchIndex = encodedIndex;
+}
+
+class DelayedFavoritesStore extends FakePreferencesStore {
+  final List<Set<String>> writes = <Set<String>>[];
+  final List<Completer<void>> gates = <Completer<void>>[];
+
+  @override
+  Future<void> saveFavoriteIds(Set<String> ids) async {
+    final Set<String> snapshot = Set<String>.of(ids);
+    writes.add(snapshot);
+    final Completer<void> gate = Completer<void>();
+    gates.add(gate);
+    await gate.future;
+    favorites = snapshot;
+  }
+}
+
+class UncertainFavoritesStore extends FakePreferencesStore {
+  int writes = 0;
+  bool failReads = false;
+
+  @override
+  Future<Set<String>> loadFavoriteIds() async {
+    if (failReads) throw StateError('read unavailable');
+    return super.loadFavoriteIds();
+  }
+
+  @override
+  Future<void> saveFavoriteIds(Set<String> ids) async {
+    writes++;
+    favorites = Set<String>.of(ids);
+    if (writes == 1) {
+      // Simulate a platform write that did commit but its reply failed.
+      throw StateError('write result uncertain');
+    }
+  }
 }
 
 Recipe _recipe(
@@ -97,6 +134,79 @@ void main() {
     expect(controller.isFavorite('one'), isTrue);
     expect(store.favorites, <String>{'one'});
     expect(store.searchIndex, isNotNull);
+  });
+
+  test('favorite writes serialize and failed writes stay unconfirmed', () async {
+    final DelayedFavoritesStore store = DelayedFavoritesStore();
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2,
+        catalogVersion: 2,
+        recipes: <Recipe>[_recipe('one'), _recipe('two')],
+      ),
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    final Future<void> first = controller.toggleFavorite('one');
+    final Future<void> second = controller.toggleFavorite('two');
+    final Future<void> secondFailure = expectLater(second, throwsStateError);
+    await Future<void>.delayed(Duration.zero);
+    expect(store.writes, <Set<String>>[<String>{'one'}]);
+    expect(controller.favoriteIds, isEmpty);
+
+    store.gates[0].complete();
+    await first;
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.favoriteIds, <String>{'one'});
+    expect(store.writes, <Set<String>>[
+      <String>{'one'},
+      <String>{'one', 'two'},
+    ]);
+    store.gates[1].completeError(StateError('write rejected'));
+    await secondFailure;
+    expect(controller.favoriteIds, <String>{'one'});
+    expect(store.favorites, <String>{'one'});
+
+    // A failed operation does not poison the write queue.
+    final Future<void> third = controller.toggleFavorite('one');
+    await Future<void>.delayed(Duration.zero);
+    expect(store.writes.last, isEmpty);
+    store.gates[2].complete();
+    await third;
+    expect(controller.favoriteIds, isEmpty);
+    expect(store.favorites, isEmpty);
+  });
+
+  test('uncertain favorite write requires fresh read before another write', () async {
+    final UncertainFavoritesStore store = UncertainFavoritesStore();
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2,
+        catalogVersion: 2,
+        recipes: <Recipe>[_recipe('one'), _recipe('two')],
+      ),
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    await expectLater(controller.toggleFavorite('one'), throwsStateError);
+    expect(store.favorites, <String>{'one'});
+    expect(controller.favoriteIds, isEmpty);
+
+    store.failReads = true;
+    await expectLater(controller.toggleFavorite('two'), throwsStateError);
+    expect(store.writes, 1);
+    expect(store.favorites, <String>{'one'});
+    expect(controller.favoriteIds, isEmpty);
+
+    store.failReads = false;
+    await controller.toggleFavorite('two');
+    expect(store.writes, 2);
+    expect(store.favorites, <String>{'one', 'two'});
+    expect(controller.favoriteIds, <String>{'one', 'two'});
   });
 
   test('inspire uses unified retrieval filters', () async {

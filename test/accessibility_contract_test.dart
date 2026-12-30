@@ -91,6 +91,31 @@ void main() {
     expect(buttonSize.height, greaterThanOrEqualTo(48));
   });
 
+  testWidgets('favorite action reports a failed write without throwing', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      _app(
+        Scaffold(
+          body: RecipeCard(
+            recipe: _recipe(),
+            languageCode: 'en',
+            favorite: false,
+            onOpen: () {},
+            onToggleFavorite: () async {
+              throw StateError('write rejected');
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byType(IconButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Unable to save favorites. Try again.'), findsOneWidget);
+    expect(find.byTooltip('Add to favorites'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('recipe detail tolerates large text on a small phone', (
     WidgetTester tester,
   ) async {

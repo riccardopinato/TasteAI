@@ -62,6 +62,7 @@ class ProfileSyncController extends ChangeNotifier {
   }
 
   Future<void> restoreLatest() async {
+    final int favoriteGeneration = _recipeController.favoriteMutationGeneration;
     _status = ProfileSyncStatus.restoring;
     _errorCode = '';
     notifyListeners();
@@ -75,12 +76,16 @@ class ProfileSyncController extends ChangeNotifier {
       }
       await _recipeController.replaceFavorites(
         payload.favoriteRecipeIds,
+        expectedGeneration: favoriteGeneration,
       );
       await _settingsController.applyBackup(
         metricUnits: payload.metricUnits,
         languageCode: payload.languageCode,
       );
       _status = ProfileSyncStatus.success;
+    } on FavoriteRestoreConflict {
+      _status = ProfileSyncStatus.error;
+      _errorCode = 'favorites_changed_during_restore';
     } on DriveBackupException catch (error) {
       _status = ProfileSyncStatus.error;
       _errorCode = error.code;

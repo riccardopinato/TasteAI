@@ -11,6 +11,10 @@ import '../../domain/recipe/recipe_catalog.dart';
 import '../../domain/search/local_recipe_nearest_neighbors.dart';
 import '../../domain/search/unified_recipe_retrieval_service.dart';
 
+class FavoriteRestoreConflict implements Exception {
+  const FavoriteRestoreConflict();
+}
+
 class RecipeController extends ChangeNotifier {
   RecipeController({
     required AppPreferencesStore preferencesStore,
@@ -33,6 +37,10 @@ class RecipeController extends ChangeNotifier {
   final LocalIntelligenceRuntime _localIntelligenceRuntime;
 
   bool _loading = true;
+  bool _disposed = false;
+  Future<void> _favoriteWriteTail = Future<void>.value();
+  int _favoriteMutationGeneration = 0;
+  bool _favoriteReadRequired = false;
   Object? _error;
   List<Recipe> _recipes = const <Recipe>[];
   Set<String> _favoriteIds = <String>{};
@@ -42,6 +50,7 @@ class RecipeController extends ChangeNotifier {
   Object? get error => _error;
   List<Recipe> get recipes => _recipes;
   Set<String> get favoriteIds => Set<String>.unmodifiable(_favoriteIds);
+  int get favoriteMutationGeneration => _favoriteMutationGeneration;
   Recipe? get inspiredRecipe => _inspiredRecipe;
   bool get searchReady => _retrievalService.ready;
   int get indexedTermCount => _retrievalService.indexedTermCount;
@@ -96,29 +105,73 @@ class RecipeController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _localIntelligenceRuntime.dispose();
     super.dispose();
   }
 
   bool isFavorite(String recipeId) => _favoriteIds.contains(recipeId);
 
-  Future<void> replaceFavorites(Set<String> ids) async {
-    final Set<String> validIds = _recipes
-        .map((Recipe recipe) => recipe.id)
-        .toSet();
-    _favoriteIds = ids.where(validIds.contains).toSet();
-    notifyListeners();
-    await _preferencesStore.saveFavoriteIds(_favoriteIds);
+  Future<void> replaceFavorites(
+    Set<String> ids, {
+    int? expectedGeneration,
+  }) {
+    if (expectedGeneration != null &&
+        expectedGeneration != _favoriteMutationGeneration) {
+      return Future<void>.error(const FavoriteRestoreConflict());
+    }
+    final Set<String> requested = Set<String>.of(ids);
+    return _mutateFavorites(() {
+      final Set<String> validIds = _recipes
+          .map((Recipe recipe) => recipe.id)
+          .toSet();
+      return requested.where(validIds.contains).toSet();
+    });
   }
 
-  Future<void> toggleFavorite(String recipeId) async {
-    if (_favoriteIds.contains(recipeId)) {
-      _favoriteIds.remove(recipeId);
-    } else {
-      _favoriteIds.add(recipeId);
+  Future<void> toggleFavorite(String recipeId) {
+    return _mutateFavorites(() {
+      final Set<String> next = Set<String>.of(_favoriteIds);
+      if (!next.remove(recipeId)) next.add(recipeId);
+      return next;
+    });
+  }
+
+  Future<void> _mutateFavorites(Set<String> Function() nextIds) {
+    if (_disposed) {
+      return Future<void>.error(StateError('RecipeController disposed'));
     }
-    notifyListeners();
-    await _preferencesStore.saveFavoriteIds(_favoriteIds);
+    // Count submissions, including queued writes and failed attempts.
+    _favoriteMutationGeneration++;
+    final Future<void> write = _favoriteWriteTail.then((_) async {
+      if (_favoriteReadRequired) {
+        // A platform exception may occur after a write has committed. Never
+        // compute another mutation from a potentially stale in-memory set.
+        // If this read fails, keep recovery required and do not write.
+        _favoriteIds = Set<String>.unmodifiable(
+          await _preferencesStore.loadFavoriteIds(),
+        );
+        _favoriteReadRequired = false;
+        if (!_disposed) notifyListeners();
+      }
+      final Set<String> next = Set<String>.unmodifiable(nextIds());
+      try {
+        await _preferencesStore.saveFavoriteIds(next);
+      } catch (_) {
+        _favoriteReadRequired = true;
+        rethrow;
+      }
+      // Publish only the confirmed local write; no stale rollback of a more
+      // recent user action. A user action submitted before dispose still saves.
+      _favoriteIds = next;
+      if (!_disposed) notifyListeners();
+    });
+    // Preserve failure for the caller but keep later mutations admissible.
+    _favoriteWriteTail = write.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    return write;
   }
 
   List<RecipeRetrievalHit> searchRecipes({
