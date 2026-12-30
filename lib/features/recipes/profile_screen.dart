@@ -227,7 +227,10 @@ class _ProfileBody extends StatelessWidget {
                   if (syncController.status ==
                       ProfileSyncStatus.error) ...<Widget>[
                     const SizedBox(height: 10),
-                    Text(strings.syncError),
+                    Text(syncController.errorCode ==
+                            'favorites_changed_during_restore'
+                        ? strings.favoriteRestoreConflict
+                        : strings.syncError),
                   ],
                 ],
               ),

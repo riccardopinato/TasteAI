@@ -272,8 +272,8 @@ class _HomeShellState extends State<HomeShell> {
                     Localizations.localeOf(context).languageCode,
                 metricUnits: widget.settingsController.metricUnits,
                 favorite: _recipeController.isFavorite(recipe.id),
-                onToggleFavorite: () =>
-                    _recipeController.toggleFavorite(recipe.id),
+                onToggleFavorite: (desired) =>
+                    _recipeController.setFavorite(recipe.id, desired),
                 related: _recipeController.relatedRecipes(
                   recipe,
                   includePremium: _premiumController.isPlus,

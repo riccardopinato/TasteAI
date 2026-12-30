@@ -39,15 +39,19 @@ class ProfileSyncController extends ChangeNotifier {
   String get errorCode => _errorCode;
 
   Future<void> backupNow() async {
+    final Future<Set<String>> favorites = _recipeController.favoriteIdsForBackup();
+    final bool metricUnits = _settingsController.metricUnits;
+    final String? languageCode = _settingsController.languageCode;
+    final DateTime requestedAt = DateTime.now().toUtc();
     _status = ProfileSyncStatus.uploading;
     _errorCode = '';
     notifyListeners();
     try {
       final TasteBackupPayload payload = TasteBackupPayload(
-        favoriteRecipeIds: _recipeController.favoriteIds,
-        metricUnits: _settingsController.metricUnits,
-        languageCode: _settingsController.languageCode,
-        createdAtUtc: DateTime.now().toUtc(),
+        favoriteRecipeIds: await favorites,
+        metricUnits: metricUnits,
+        languageCode: languageCode,
+        createdAtUtc: requestedAt,
       );
       await _driveBackupService.upload(payload);
       _status = ProfileSyncStatus.success;
@@ -62,6 +66,7 @@ class ProfileSyncController extends ChangeNotifier {
   }
 
   Future<void> restoreLatest() async {
+    final int favoriteGeneration = _recipeController.favoriteMutationGeneration;
     _status = ProfileSyncStatus.restoring;
     _errorCode = '';
     notifyListeners();
@@ -75,12 +80,16 @@ class ProfileSyncController extends ChangeNotifier {
       }
       await _recipeController.replaceFavorites(
         payload.favoriteRecipeIds,
+        expectedGeneration: favoriteGeneration,
       );
       await _settingsController.applyBackup(
         metricUnits: payload.metricUnits,
         languageCode: payload.languageCode,
       );
       _status = ProfileSyncStatus.success;
+    } on FavoriteRestoreConflict {
+      _status = ProfileSyncStatus.error;
+      _errorCode = 'favorites_changed_during_restore';
     } on DriveBackupException catch (error) {
       _status = ProfileSyncStatus.error;
       _errorCode = error.code;

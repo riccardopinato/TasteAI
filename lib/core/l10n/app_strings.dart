@@ -81,6 +81,8 @@ class AppStrings {
   String get saved => _value('saved');
   String get removed => _value('removed');
   String get systemDefault => _value('systemDefault');
+  String get favoriteSaveError => _value('favoriteSaveError');
+  String get favoriteRestoreConflict => _value('favoriteRestoreConflict');
   String get catalogError => _value('catalogError');
   String get retry => _value('retry');
   String get account => _value('account');
@@ -170,7 +172,7 @@ class AppStrings {
       'localOnly': 'Local-first. No Gemini or mandatory cloud AI.', 'antiWasteComing': 'The deterministic zero-waste engine arrives in v0.6.',
       'free': 'Free', 'premium': 'Premium', 'minutes': 'min', 'easy': 'Easy', 'medium': 'Medium', 'hard': 'Hard',
       'prep': 'Prep', 'cook': 'Cook', 'rest': 'Rest', 'saved': 'Saved to favorites', 'removed': 'Removed from favorites',
-      'systemDefault': 'System', 'catalogError': 'Unable to load the local catalog.', 'retry': 'Retry', 'category_starter': 'Starter', 'category_first_course': 'First course', 'category_main_course': 'Main course',
+      'systemDefault': 'System', 'favoriteSaveError': 'Unable to save favorites. Try again.', 'favoriteRestoreConflict': 'Favorites changed while downloading the backup. Retry restore if you still want to replace them.', 'catalogError': 'Unable to load the local catalog.', 'retry': 'Retry', 'category_starter': 'Starter', 'category_first_course': 'First course', 'category_main_course': 'Main course',
       'category_dessert': 'Dessert', 'category_side': 'Side',
     },
     'it': <String, String>{
@@ -191,7 +193,7 @@ class AppStrings {
       'localOnly': 'Local-first. Nessun Gemini o AI cloud obbligatoria.', 'antiWasteComing': 'Il motore anti-spreco deterministico arriva nella v0.6.',
       'free': 'Free', 'premium': 'Premium', 'minutes': 'min', 'easy': 'Facile', 'medium': 'Media', 'hard': 'Difficile',
       'prep': 'Prep.', 'cook': 'Cottura', 'rest': 'Riposo', 'saved': 'Salvata nei preferiti', 'removed': 'Rimossa dai preferiti',
-      'systemDefault': 'Sistema', 'catalogError': 'Impossibile caricare il catalogo locale.', 'retry': 'Riprova', 'category_starter': 'Antipasto', 'category_first_course': 'Primo', 'category_main_course': 'Secondo',
+      'systemDefault': 'Sistema', 'favoriteSaveError': 'Impossibile salvare i preferiti. Riprova.', 'favoriteRestoreConflict': 'I preferiti sono cambiati durante lo scaricamento del backup. Riprova il ripristino se vuoi ancora sostituirli.', 'catalogError': 'Impossibile caricare il catalogo locale.', 'retry': 'Riprova', 'category_starter': 'Antipasto', 'category_first_course': 'Primo', 'category_main_course': 'Secondo',
       'category_dessert': 'Dessert', 'category_side': 'Contorno',
     },
     'es': <String, String>{
@@ -212,7 +214,7 @@ class AppStrings {
       'localOnly': 'Local-first. Sin Gemini ni IA cloud obligatoria.', 'antiWasteComing': 'El motor anti-desperdicio determinista llegará en v0.6.',
       'free': 'Gratis', 'premium': 'Premium', 'minutes': 'min', 'easy': 'Fácil', 'medium': 'Media', 'hard': 'Difícil',
       'prep': 'Prep.', 'cook': 'Cocción', 'rest': 'Reposo', 'saved': 'Guardada en favoritos', 'removed': 'Eliminada de favoritos',
-      'systemDefault': 'Sistema', 'catalogError': 'No se puede cargar el catálogo local.', 'retry': 'Reintentar', 'category_starter': 'Entrante', 'category_first_course': 'Primer plato', 'category_main_course': 'Segundo plato',
+      'systemDefault': 'Sistema', 'favoriteSaveError': 'No se pudieron guardar los favoritos. Inténtalo de nuevo.', 'favoriteRestoreConflict': 'Los favoritos cambiaron durante la descarga de la copia. Reintenta la restauración si todavía quieres sustituirlos.', 'catalogError': 'No se puede cargar el catálogo local.', 'retry': 'Reintentar', 'category_starter': 'Entrante', 'category_first_course': 'Primer plato', 'category_main_course': 'Segundo plato',
       'category_dessert': 'Postre', 'category_side': 'Guarnición',
     },
     'fr': <String, String>{
@@ -233,7 +235,7 @@ class AppStrings {
       'localOnly': 'Local-first. Aucun Gemini ni IA cloud obligatoire.', 'antiWasteComing': 'Le moteur anti-gaspillage déterministe arrive en v0.6.',
       'free': 'Gratuit', 'premium': 'Premium', 'minutes': 'min', 'easy': 'Facile', 'medium': 'Moyenne', 'hard': 'Difficile',
       'prep': 'Prép.', 'cook': 'Cuisson', 'rest': 'Repos', 'saved': 'Ajoutée aux favoris', 'removed': 'Retirée des favoris',
-      'systemDefault': 'Système', 'catalogError': 'Impossible de charger le catalogue local.', 'retry': 'Réessayer', 'category_starter': 'Entrée', 'category_first_course': 'Premier plat', 'category_main_course': 'Plat principal',
+      'systemDefault': 'Système', 'favoriteSaveError': 'Impossible d’enregistrer les favoris. Réessayez.', 'favoriteRestoreConflict': 'Les favoris ont changé pendant le téléchargement de la sauvegarde. Réessayez la restauration si vous souhaitez toujours les remplacer.', 'catalogError': 'Impossible de charger le catalogue local.', 'retry': 'Réessayer', 'category_starter': 'Entrée', 'category_first_course': 'Premier plat', 'category_main_course': 'Plat principal',
       'category_dessert': 'Dessert', 'category_side': 'Accompagnement',
     },
     'pt': <String, String>{
@@ -254,7 +256,7 @@ class AppStrings {
       'localOnly': 'Local-first. Sem Gemini ou IA cloud obrigatória.', 'antiWasteComing': 'O motor anti-desperdício determinístico chega na v0.6.',
       'free': 'Grátis', 'premium': 'Premium', 'minutes': 'min', 'easy': 'Fácil', 'medium': 'Média', 'hard': 'Difícil',
       'prep': 'Prep.', 'cook': 'Cozimento', 'rest': 'Repouso', 'saved': 'Salva nos favoritos', 'removed': 'Removida dos favoritos',
-      'systemDefault': 'Sistema', 'catalogError': 'Não foi possível carregar o catálogo local.', 'retry': 'Tentar novamente', 'category_starter': 'Entrada', 'category_first_course': 'Primeiro prato', 'category_main_course': 'Prato principal',
+      'systemDefault': 'Sistema', 'favoriteSaveError': 'Não foi possível guardar os favoritos. Tente novamente.', 'favoriteRestoreConflict': 'Os favoritos mudaram durante a transferência da cópia. Repita o restauro se ainda os quiser substituir.', 'catalogError': 'Não foi possível carregar o catálogo local.', 'retry': 'Tentar novamente', 'category_starter': 'Entrada', 'category_first_course': 'Primeiro prato', 'category_main_course': 'Prato principal',
       'category_dessert': 'Sobremesa', 'category_side': 'Acompanhamento',
     },
   };

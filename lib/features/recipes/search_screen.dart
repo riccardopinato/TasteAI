@@ -235,8 +235,8 @@ class _RecipeSearchScreenState extends State<RecipeSearchScreen> {
                           widget.controller.isFavorite(recipe.id),
                       onOpen: () =>
                           widget.onOpenRecipe(recipe),
-                      onToggleFavorite: () =>
-                          widget.controller.toggleFavorite(recipe.id),
+                      onToggleFavorite: (desired) =>
+                          widget.controller.setFavorite(recipe.id, desired),
                     );
                   },
                 ),
