@@ -35,7 +35,7 @@ class RecipeCard extends StatelessWidget {
   final String languageCode;
   final bool favorite;
   final VoidCallback onOpen;
-  final FutureOr<void> Function() onToggleFavorite;
+  final FutureOr<void> Function(bool desired) onToggleFavorite;
 
   @override
   Widget build(BuildContext context) {
@@ -65,7 +65,8 @@ class RecipeCard extends StatelessWidget {
                     ),
                   ),
                   IconButton(
-                    onPressed: () => _toggleFavorite(context, onToggleFavorite),
+                    onPressed: () => _toggleFavorite(
+                        context, () => onToggleFavorite(!favorite)),
                     icon: Icon(
                       favorite
                           ? Icons.favorite
@@ -147,7 +148,7 @@ class RecipeDetailPage extends StatelessWidget {
   final String languageCode;
   final bool metricUnits;
   final bool favorite;
-  final FutureOr<void> Function() onToggleFavorite;
+  final FutureOr<void> Function(bool desired) onToggleFavorite;
   final List<RelatedRecipeHit> related;
   final ValueChanged<Recipe>? onOpenRelated;
 
@@ -166,7 +167,8 @@ class RecipeDetailPage extends StatelessWidget {
         ),
         actions: <Widget>[
           IconButton(
-            onPressed: () => _toggleFavorite(context, onToggleFavorite),
+            onPressed: () => _toggleFavorite(
+                        context, () => onToggleFavorite(!favorite)),
             icon: Icon(
               favorite ? Icons.favorite : Icons.favorite_border,
             ),

@@ -105,8 +105,8 @@ class _AntiWasteScreenState extends State<AntiWasteScreen> {
                 favorite:
                     widget.controller.isFavorite(suggestion.recipe.id),
                 onOpen: () => widget.onOpenRecipe(suggestion.recipe),
-                onToggleFavorite: () => widget.controller
-                    .toggleFavorite(suggestion.recipe.id),
+                onToggleFavorite: (desired) => widget.controller
+                    .setFavorite(suggestion.recipe.id, desired),
               ),
               const SizedBox(height: 14),
             ],

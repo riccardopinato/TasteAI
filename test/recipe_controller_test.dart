@@ -209,6 +209,72 @@ void main() {
     expect(controller.favoriteIds, <String>{'one', 'two'});
   });
 
+  for (final bool initiallyFavorite in <bool>[false, true]) {
+    test('same favorite intent survives lost write reply ($initiallyFavorite)', () async {
+      final UncertainFavoritesStore store = UncertainFavoritesStore();
+      store.favorites = <String>{'other', if (initiallyFavorite) 'one'};
+      final RecipeController controller = RecipeController(
+        preferencesStore: store,
+        catalogLoader: () async => RecipeCatalog(
+          schemaVersion: 2,
+          catalogVersion: 2,
+          recipes: <Recipe>[_recipe('one'), _recipe('other')],
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      final bool desired = !initiallyFavorite;
+      final Set<String> expected = <String>{'other', if (desired) 'one'};
+      await expectLater(
+        controller.setFavorite('one', desired),
+        throwsStateError,
+      );
+      expect(controller.isFavorite('one'), initiallyFavorite);
+      expect(store.favorites, expected);
+
+      // The visible heart still expresses the same intent. Recovery already
+      // satisfies it, so do not invert it or perform a redundant write.
+      await controller.setFavorite('one', desired);
+      expect(controller.favoriteIds, expected);
+      expect(store.favorites, expected);
+      expect(store.writes, 1);
+    });
+  }
+
+  test('rapid taps on the same unchanged heart express one membership intent', () async {
+    final DelayedFavoritesStore store = DelayedFavoritesStore();
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2,
+        catalogVersion: 2,
+        recipes: <Recipe>[_recipe('one')],
+      ),
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    final Future<void> first = controller.toggleFavorite('one');
+    final Future<void> duplicate = controller.toggleFavorite('one');
+    await Future<void>.delayed(Duration.zero);
+    expect(store.writes, <Set<String>>[<String>{'one'}]);
+    store.gates[0].complete();
+    await first;
+    await duplicate;
+    expect(controller.isFavorite('one'), isTrue);
+    expect(store.writes, hasLength(1));
+
+    // After confirmation, the next tap is a genuine remove intent.
+    final Future<void> remove = controller.toggleFavorite('one');
+    await Future<void>.delayed(Duration.zero);
+    expect(store.writes.last, isEmpty);
+    store.gates[1].complete();
+    await remove;
+    expect(controller.favoriteIds, isEmpty);
+    expect(store.favorites, isEmpty);
+  });
+
   test('inspire uses unified retrieval filters', () async {
     final FakePreferencesStore store = FakePreferencesStore();
     final RecipeController controller = RecipeController(

@@ -51,7 +51,7 @@ class FavoritesScreen extends StatelessWidget {
           languageCode: languageCode,
           favorite: true,
           onOpen: () => onOpenRecipe(recipe),
-          onToggleFavorite: () => controller.toggleFavorite(recipe.id),
+          onToggleFavorite: (desired) => controller.setFavorite(recipe.id, desired),
         );
       },
     );

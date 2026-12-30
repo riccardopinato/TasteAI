@@ -129,49 +129,81 @@ class RecipeController extends ChangeNotifier {
     });
   }
 
-  Future<void> toggleFavorite(String recipeId) {
+  Future<void> toggleFavorite(String recipeId) =>
+      setFavorite(recipeId, !isFavorite(recipeId));
+
+  Future<void> setFavorite(String recipeId, bool desired) {
+    // Capture the rendered heart's intended membership before waiting for
+    // earlier writes or recovery. A retry of that intent must not invert an
+    // earlier write whose platform reply was lost.
     return _mutateFavorites(() {
       final Set<String> next = Set<String>.of(_favoriteIds);
-      if (!next.remove(recipeId)) next.add(recipeId);
+      if (desired) {
+        next.add(recipeId);
+      } else {
+        next.remove(recipeId);
+      }
       return next;
+    }, skipUnchanged: true);
+  }
+
+  Future<Set<String>> favoriteIdsForBackup() {
+    // Insert a snapshot in submission order, after already-requested writes
+    // and before later mutations. Never upload an unresolved cached state.
+    return _enqueueFavoriteOperation(() async {
+      await _recoverFavoritesIfRequired();
+      return Set<String>.unmodifiable(_favoriteIds);
     });
   }
 
-  Future<void> _mutateFavorites(Set<String> Function() nextIds) {
+  Future<void> _recoverFavoritesIfRequired() async {
+    if (!_favoriteReadRequired) return;
+    // A platform exception may occur after a write has committed. If the
+    // authoritative read fails, keep recovery required and do not proceed.
+    _favoriteIds = Set<String>.unmodifiable(
+      await _preferencesStore.loadFavoriteIds(),
+    );
+    _favoriteReadRequired = false;
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<T> _enqueueFavoriteOperation<T>(Future<T> Function() operation) {
+    if (_disposed) {
+      return Future<T>.error(StateError('RecipeController disposed'));
+    }
+    final Future<T> result = _favoriteWriteTail.then((_) => operation());
+    // Preserve failure for the caller but keep later operations admissible.
+    _favoriteWriteTail = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    return result;
+  }
+
+  Future<void> _mutateFavorites(
+    Set<String> Function() nextIds, {
+    bool skipUnchanged = false,
+  }) {
     if (_disposed) {
       return Future<void>.error(StateError('RecipeController disposed'));
     }
     // Count submissions, including queued writes and failed attempts.
     _favoriteMutationGeneration++;
-    final Future<void> write = _favoriteWriteTail.then((_) async {
-      if (_favoriteReadRequired) {
-        // A platform exception may occur after a write has committed. Never
-        // compute another mutation from a potentially stale in-memory set.
-        // If this read fails, keep recovery required and do not write.
-        _favoriteIds = Set<String>.unmodifiable(
-          await _preferencesStore.loadFavoriteIds(),
-        );
-        _favoriteReadRequired = false;
-        if (!_disposed) notifyListeners();
-      }
+    return _enqueueFavoriteOperation(() async {
+      await _recoverFavoritesIfRequired();
       final Set<String> next = Set<String>.unmodifiable(nextIds());
+      if (skipUnchanged && setEquals(next, _favoriteIds)) return;
       try {
         await _preferencesStore.saveFavoriteIds(next);
       } catch (_) {
         _favoriteReadRequired = true;
         rethrow;
       }
-      // Publish only the confirmed local write; no stale rollback of a more
-      // recent user action. A user action submitted before dispose still saves.
+      // Publish only the confirmed local write. A user action submitted
+      // before dispose still saves without notifying disposed listeners.
       _favoriteIds = next;
       if (!_disposed) notifyListeners();
     });
-    // Preserve failure for the caller but keep later mutations admissible.
-    _favoriteWriteTail = write.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace __) {},
-    );
-    return write;
   }
 
   List<RecipeRetrievalHit> searchRecipes({

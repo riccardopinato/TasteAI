@@ -79,7 +79,7 @@ void main() {
             languageCode: 'en',
             favorite: false,
             onOpen: () {},
-            onToggleFavorite: () {},
+            onToggleFavorite: (_) {},
           ),
         ),
       ),
@@ -94,6 +94,7 @@ void main() {
   testWidgets('favorite action reports a failed write without throwing', (
     WidgetTester tester,
   ) async {
+    bool? desiredMembership;
     await tester.pumpWidget(
       _app(
         Scaffold(
@@ -102,7 +103,8 @@ void main() {
             languageCode: 'en',
             favorite: false,
             onOpen: () {},
-            onToggleFavorite: () async {
+            onToggleFavorite: (desired) async {
+              desiredMembership = desired;
               throw StateError('write rejected');
             },
           ),
@@ -111,6 +113,7 @@ void main() {
     );
     await tester.tap(find.byType(IconButton));
     await tester.pumpAndSettle();
+    expect(desiredMembership, isTrue);
     expect(find.text('Unable to save favorites. Try again.'), findsOneWidget);
     expect(find.byTooltip('Add to favorites'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -129,7 +132,7 @@ void main() {
           languageCode: 'en',
           metricUnits: true,
           favorite: false,
-          onToggleFavorite: () {},
+          onToggleFavorite: (_) {},
         ),
         textScale: 2,
       ),
