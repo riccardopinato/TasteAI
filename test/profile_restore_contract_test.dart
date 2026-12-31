@@ -120,6 +120,10 @@ class FakeGoogleSignIn implements GoogleSignIn {
   @override
   Future<void> signOut() async {}
 
+  Future<void> close() async {
+    await events.close();
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -449,7 +453,10 @@ void main() {
     final GoogleAccountController account = GoogleAccountController(
       signIn: sdk, clientId: 'synthetic',
     );
-    addTearDown(() async { account.dispose(); await sdk.events.close(); });
+    addTearDown(() async {
+      account.dispose();
+      await sdk.close();
+    });
     await account.initialize();
     final FakeGoogleUser user = FakeGoogleUser();
     sdk.events.add(GoogleSignInAuthenticationEventSignIn(user: user));
