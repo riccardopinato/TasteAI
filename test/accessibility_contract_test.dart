@@ -79,7 +79,7 @@ void main() {
             languageCode: 'en',
             favorite: false,
             onOpen: () {},
-            onToggleFavorite: () {},
+            onToggleFavorite: (_) {},
           ),
         ),
       ),
@@ -89,6 +89,34 @@ void main() {
     final Size buttonSize = tester.getSize(find.byType(IconButton));
     expect(buttonSize.width, greaterThanOrEqualTo(48));
     expect(buttonSize.height, greaterThanOrEqualTo(48));
+  });
+
+  testWidgets('favorite action reports a failed write without throwing', (
+    WidgetTester tester,
+  ) async {
+    bool? desiredMembership;
+    await tester.pumpWidget(
+      _app(
+        Scaffold(
+          body: RecipeCard(
+            recipe: _recipe(),
+            languageCode: 'en',
+            favorite: false,
+            onOpen: () {},
+            onToggleFavorite: (desired) async {
+              desiredMembership = desired;
+              throw StateError('write rejected');
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byType(IconButton));
+    await tester.pumpAndSettle();
+    expect(desiredMembership, isTrue);
+    expect(find.text('Unable to save favorites. Try again.'), findsOneWidget);
+    expect(find.byTooltip('Add to favorites'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('recipe detail tolerates large text on a small phone', (
@@ -104,7 +132,7 @@ void main() {
           languageCode: 'en',
           metricUnits: true,
           favorite: false,
-          onToggleFavorite: () {},
+          onToggleFavorite: (_) {},
         ),
         textScale: 2,
       ),

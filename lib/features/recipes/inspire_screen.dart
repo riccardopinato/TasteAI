@@ -101,7 +101,7 @@ class _InspireScreenState extends State<InspireScreen> {
             languageCode: languageCode,
             favorite: widget.controller.isFavorite(selected.id),
             onOpen: () => widget.onOpenRecipe(selected),
-            onToggleFavorite: () => widget.controller.toggleFavorite(selected.id),
+            onToggleFavorite: (desired) => widget.controller.setFavorite(selected.id, desired),
           ),
         ],
       ],

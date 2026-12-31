@@ -38,18 +38,36 @@ class ProfileSyncController extends ChangeNotifier {
   ProfileSyncStatus get status => _status;
   String get errorCode => _errorCode;
 
+  void _requireSession(int session) {
+    if (!_accountController.isDriveSessionCurrent(session)) {
+      throw const DriveBackupException('drive_session_changed');
+    }
+  }
+
+  bool get _busy => _status == ProfileSyncStatus.uploading ||
+      _status == ProfileSyncStatus.restoring;
+
   Future<void> backupNow() async {
+    if (_busy) return;
+    final int session = _accountController.driveSessionGeneration;
+    if (!_accountController.isDriveSessionCurrent(session)) return;
+    final Future<Set<String>> favorites = _recipeController.favoriteIdsForBackup();
+    final bool metricUnits = _settingsController.metricUnits;
+    final String? languageCode = _settingsController.languageCode;
+    final DateTime requestedAt = DateTime.now().toUtc();
     _status = ProfileSyncStatus.uploading;
     _errorCode = '';
     notifyListeners();
     try {
       final TasteBackupPayload payload = TasteBackupPayload(
-        favoriteRecipeIds: _recipeController.favoriteIds,
-        metricUnits: _settingsController.metricUnits,
-        languageCode: _settingsController.languageCode,
-        createdAtUtc: DateTime.now().toUtc(),
+        favoriteRecipeIds: await favorites,
+        metricUnits: metricUnits,
+        languageCode: languageCode,
+        createdAtUtc: requestedAt,
       );
+      _requireSession(session);
       await _driveBackupService.upload(payload);
+      _requireSession(session);
       _status = ProfileSyncStatus.success;
     } on DriveBackupException catch (error) {
       _status = ProfileSyncStatus.error;
@@ -62,12 +80,17 @@ class ProfileSyncController extends ChangeNotifier {
   }
 
   Future<void> restoreLatest() async {
+    if (_busy) return;
+    final int session = _accountController.driveSessionGeneration;
+    if (!_accountController.isDriveSessionCurrent(session)) return;
+    final int favoriteGeneration = _recipeController.favoriteMutationGeneration;
     _status = ProfileSyncStatus.restoring;
     _errorCode = '';
     notifyListeners();
     try {
       final TasteBackupPayload? payload =
           await _driveBackupService.downloadLatest();
+      _requireSession(session);
       if (payload == null) {
         _status = ProfileSyncStatus.empty;
         notifyListeners();
@@ -75,12 +98,19 @@ class ProfileSyncController extends ChangeNotifier {
       }
       await _recipeController.replaceFavorites(
         payload.favoriteRecipeIds,
+        expectedGeneration: favoriteGeneration,
+        beforeWrite: () => _requireSession(session),
       );
+      _requireSession(session);
       await _settingsController.applyBackup(
         metricUnits: payload.metricUnits,
         languageCode: payload.languageCode,
       );
+      _requireSession(session);
       _status = ProfileSyncStatus.success;
+    } on FavoriteRestoreConflict {
+      _status = ProfileSyncStatus.error;
+      _errorCode = 'favorites_changed_during_restore';
     } on DriveBackupException catch (error) {
       _status = ProfileSyncStatus.error;
       _errorCode = error.code;

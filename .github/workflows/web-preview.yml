@@ -7,12 +7,17 @@ on:
       - tasteai-flutter-v0.13-final-polish
       - main
   workflow_dispatch:
+    inputs:
+      expected_source_sha:
+        description: Exact reviewed main commit SHA for authorized public Pages deployment
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: tasteai-web-preview
+  group: tasteai-web-preview-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'build-only' }}
   cancel-in-progress: true
 
 jobs:
@@ -22,6 +27,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Verify manual deployment source
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$EXPECTED_SOURCE_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -35,7 +54,8 @@ jobs:
       - name: Build Web
         run: flutter build web --release --base-href "/TasteAI/"
 
-      - name: Publish gh-pages branch
+      - name: Publish gh-pages branch (manual authorized deployment only)
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

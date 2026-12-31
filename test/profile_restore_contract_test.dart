@@ -1,6 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:taste_ai/app/app_settings_controller.dart';
 import 'package:taste_ai/data/preferences/app_preferences_store.dart';
+import 'package:taste_ai/data/sync/google_drive_backup_service.dart';
+import 'package:taste_ai/data/sync/profile_sync_controller.dart';
+import 'package:taste_ai/domain/account/google_account_controller.dart';
+import 'package:taste_ai/domain/backup/taste_backup_payload.dart';
 import 'package:taste_ai/domain/recipe/recipe.dart';
 import 'package:taste_ai/domain/recipe/recipe_catalog.dart';
 import 'package:taste_ai/features/recipes/recipe_controller.dart';
@@ -32,6 +41,144 @@ class MemoryStore implements AppPreferencesStore {
   @override
   Future<void> saveRecipeSearchIndex(String encodedIndex) async =>
       index = encodedIndex;
+}
+
+class PendingFavoriteStore extends MemoryStore {
+  final Completer<void> writeGate = Completer<void>();
+
+  @override
+  Future<void> saveFavoriteIds(Set<String> ids) async {
+    await writeGate.future;
+    await super.saveFavoriteIds(ids);
+  }
+}
+
+class TestGoogleAccount extends GoogleAccountController {
+  int generation = 1;
+  bool active = true;
+
+  @override
+  bool get signedIn => active;
+
+  @override
+  int get driveSessionGeneration => generation;
+
+  @override
+  Future<Map<String, String>?> authorizeDriveHeaders() async =>
+      active ? <String, String>{'authorization': 'Bearer synthetic'} : null;
+
+  void changeSession({required bool signedIn}) {
+    generation++;
+    active = signedIn;
+  }
+}
+
+class FakeGoogleUser implements GoogleSignInAccount {
+  FakeGoogleUser([this.id = 'synthetic-user']);
+
+  @override
+  final String id;
+
+  @override
+  String get email => 'synthetic@example.invalid';
+
+  @override
+  String? get displayName => null;
+
+  @override
+  String? get photoUrl => null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class FakeGoogleSignIn implements GoogleSignIn {
+  final StreamController<GoogleSignInAuthenticationEvent> events =
+      StreamController<GoogleSignInAuthenticationEvent>.broadcast(sync: true);
+  Completer<GoogleSignInAccount> authentication = Completer<GoogleSignInAccount>();
+
+  @override
+  Stream<GoogleSignInAuthenticationEvent> get authenticationEvents => events.stream;
+
+  @override
+  Future<void> initialize({String? clientId, String? serverClientId,
+      String? nonce, String? hostedDomain}) async {}
+
+  @override
+  bool supportsAuthenticate() => true;
+
+  @override
+  Future<GoogleSignInAccount?>? attemptLightweightAuthentication({
+    bool reportAllExceptions = false,
+  }) => Future<GoogleSignInAccount?>.value(null);
+
+  @override
+  Future<GoogleSignInAccount> authenticate({
+    List<String> scopeHint = const <String>[],
+  }) => authentication.future;
+
+  @override
+  Future<void> signOut() async {}
+
+  Future<void> close() async {
+    await events.close();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class DelayedBackupService implements GoogleDriveBackupService {
+  final Completer<TasteBackupPayload?> download = Completer<TasteBackupPayload?>();
+
+  @override
+  Future<TasteBackupPayload?> downloadLatest() => download.future;
+
+  @override
+  Future<void> upload(TasteBackupPayload payload) async {
+    throw UnsupportedError('No upload in restore fixture');
+  }
+
+  @override
+  void dispose() {}
+}
+
+class RecordingBackupService extends DelayedBackupService {
+  final List<TasteBackupPayload> uploads = <TasteBackupPayload>[];
+
+  @override
+  Future<void> upload(TasteBackupPayload payload) async => uploads.add(payload);
+}
+
+class UncertainBackupStore extends MemoryStore {
+  bool failReads = false;
+
+  @override
+  Future<Set<String>> loadFavoriteIds() async {
+    if (failReads) throw StateError('read unavailable');
+    return super.loadFavoriteIds();
+  }
+
+  @override
+  Future<void> saveFavoriteIds(Set<String> ids) async {
+    await super.saveFavoriteIds(ids);
+    throw StateError('write reply lost');
+  }
+}
+
+class PendingRecoveryStore extends UncertainBackupStore {
+  final Completer<void> readStarted = Completer<void>();
+  final Completer<void> readGate = Completer<void>();
+  bool gateReads = false;
+
+  @override
+  Future<Set<String>> loadFavoriteIds() async {
+    if (gateReads) {
+      readStarted.complete();
+      await readGate.future;
+    }
+    return super.loadFavoriteIds();
+  }
 }
 
 Recipe _recipe(String id) => Recipe(
@@ -74,6 +221,372 @@ void main() {
     expect(controller.favoriteIds, <String>{'A'});
     expect(store.favorites, <String>{'A'});
     controller.dispose();
+  });
+
+  test('restore rejects favorites submitted during download before settings writes', () async {
+    final PendingFavoriteStore store = PendingFavoriteStore();
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2,
+        catalogVersion: 2,
+        recipes: <Recipe>[_recipe('A'), _recipe('B')],
+      ),
+    );
+    final AppSettingsController settings = AppSettingsController(store);
+    final TestGoogleAccount account = TestGoogleAccount();
+    final DelayedBackupService drive = DelayedBackupService();
+    final ProfileSyncController sync = ProfileSyncController(
+      accountController: account,
+      driveBackupService: drive,
+      recipeController: controller,
+      settingsController: settings,
+    );
+    addTearDown(() {
+      sync.dispose();
+      drive.dispose();
+      account.dispose();
+      settings.dispose();
+      controller.dispose();
+    });
+    await controller.initialize();
+    await settings.initialize();
+
+    final Future<void> restore = sync.restoreLatest();
+    final Future<void> localWrite = controller.toggleFavorite('B');
+    // The local write is submitted but intentionally has not committed.
+    drive.download.complete(TasteBackupPayload(
+      favoriteRecipeIds: <String>{'A'},
+      metricUnits: false,
+      languageCode: 'fr',
+      createdAtUtc: DateTime.utc(2026, 12, 30),
+    ));
+    try {
+      // Flush the completed download without waiting for the local write.
+      // A stale admission must fail now rather than queue behind that write.
+      await Future<void>.delayed(Duration.zero);
+      expect(sync.status, ProfileSyncStatus.error);
+      expect(sync.errorCode, 'favorites_changed_during_restore');
+      expect(settings.metricUnits, isTrue);
+      expect(settings.languageCode, isNull);
+      expect(store.metric, isTrue);
+      expect(store.language, isNull);
+    } finally {
+      store.writeGate.complete();
+      await localWrite;
+      await restore;
+    }
+    expect(controller.favoriteIds, <String>{'B'});
+    expect(store.favorites, <String>{'B'});
+  });
+
+  test('backup waits for earlier favorite write and excludes later submissions', () async {
+    final PendingFavoriteStore store = PendingFavoriteStore();
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2,
+        catalogVersion: 2,
+        recipes: <Recipe>[_recipe('A'), _recipe('B')],
+      ),
+    );
+    final AppSettingsController settings = AppSettingsController(store);
+    final TestGoogleAccount account = TestGoogleAccount();
+    final RecordingBackupService drive = RecordingBackupService();
+    final ProfileSyncController sync = ProfileSyncController(
+      accountController: account,
+      driveBackupService: drive,
+      recipeController: controller,
+      settingsController: settings,
+    );
+    addTearDown(() {
+      sync.dispose();
+      drive.dispose();
+      account.dispose();
+      settings.dispose();
+      controller.dispose();
+    });
+    await controller.initialize();
+    await settings.initialize();
+
+    final Future<void> earlier = controller.setFavorite('A', true);
+    final Future<void> backup = sync.backupNow();
+    final Future<void> later = controller.setFavorite('B', true);
+    try {
+      await Future<void>.delayed(Duration.zero);
+      expect(drive.uploads, isEmpty);
+    } finally {
+      store.writeGate.complete();
+      await earlier;
+      await backup;
+      await later;
+    }
+    expect(sync.status, ProfileSyncStatus.success);
+    expect(drive.uploads.single.favoriteRecipeIds, <String>{'A'});
+    expect(controller.favoriteIds, <String>{'A', 'B'});
+    expect(store.favorites, <String>{'A', 'B'});
+  });
+
+  test('backup does not upload when uncertain favorites cannot be read', () async {
+    final UncertainBackupStore store = UncertainBackupStore();
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2,
+        catalogVersion: 2,
+        recipes: <Recipe>[_recipe('A')],
+      ),
+    );
+    final AppSettingsController settings = AppSettingsController(store);
+    final TestGoogleAccount account = TestGoogleAccount();
+    final RecordingBackupService drive = RecordingBackupService();
+    final ProfileSyncController sync = ProfileSyncController(
+      accountController: account,
+      driveBackupService: drive,
+      recipeController: controller,
+      settingsController: settings,
+    );
+    addTearDown(() {
+      sync.dispose();
+      drive.dispose();
+      account.dispose();
+      settings.dispose();
+      controller.dispose();
+    });
+    await controller.initialize();
+    await settings.initialize();
+
+    await expectLater(controller.setFavorite('A', true), throwsStateError);
+    expect(store.favorites, <String>{'A'});
+    store.failReads = true;
+    await sync.backupNow();
+    expect(sync.status, ProfileSyncStatus.error);
+    expect(drive.uploads, isEmpty);
+
+    store.failReads = false;
+    await sync.backupNow();
+    expect(sync.status, ProfileSyncStatus.success);
+    expect(drive.uploads.single.favoriteRecipeIds, <String>{'A'});
+  });
+
+  test('backup admitted for A does not upload after account changes to B', () async {
+    final PendingFavoriteStore store = PendingFavoriteStore();
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2,
+        catalogVersion: 2,
+        recipes: <Recipe>[_recipe('A')],
+      ),
+    );
+    final AppSettingsController settings = AppSettingsController(store);
+    final TestGoogleAccount account = TestGoogleAccount();
+    final RecordingBackupService drive = RecordingBackupService();
+    final ProfileSyncController sync = ProfileSyncController(
+      accountController: account,
+      driveBackupService: drive,
+      recipeController: controller,
+      settingsController: settings,
+    );
+    addTearDown(() {
+      sync.dispose();
+      account.dispose();
+      settings.dispose();
+      controller.dispose();
+    });
+    await controller.initialize();
+    await settings.initialize();
+    final Future<void> write = controller.setFavorite('A', true);
+    final Future<void> backup = sync.backupNow();
+    account.changeSession(signedIn: true);
+    store.writeGate.complete();
+    await write;
+    await backup;
+    expect(drive.uploads, isEmpty);
+    expect(sync.errorCode, 'drive_session_changed');
+  });
+
+  test('download admitted before sign-out cannot restore local settings or favorites', () async {
+    final MemoryStore store = MemoryStore();
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2,
+        catalogVersion: 2,
+        recipes: <Recipe>[_recipe('A')],
+      ),
+    );
+    final AppSettingsController settings = AppSettingsController(store);
+    final TestGoogleAccount account = TestGoogleAccount();
+    final DelayedBackupService drive = DelayedBackupService();
+    final ProfileSyncController sync = ProfileSyncController(
+      accountController: account,
+      driveBackupService: drive,
+      recipeController: controller,
+      settingsController: settings,
+    );
+    addTearDown(() {
+      sync.dispose();
+      account.dispose();
+      settings.dispose();
+      controller.dispose();
+    });
+    await controller.initialize();
+    await settings.initialize();
+    final Future<void> restore = sync.restoreLatest();
+    account.changeSession(signedIn: false);
+    drive.download.complete(TasteBackupPayload(
+      favoriteRecipeIds: <String>{'A'},
+      metricUnits: false,
+      languageCode: 'fr',
+      createdAtUtc: DateTime.utc(2026, 12, 31),
+    ));
+    await restore;
+    expect(sync.errorCode, 'drive_session_changed');
+    expect(store.favorites, isEmpty);
+    expect(store.metric, isTrue);
+    expect(store.language, isNull);
+  });
+
+  test('signout invalidates same account and ignores unsolicited stale sign-in', () async {
+    final FakeGoogleSignIn sdk = FakeGoogleSignIn();
+    final GoogleAccountController account = GoogleAccountController(
+      signIn: sdk, clientId: 'synthetic',
+    );
+    addTearDown(() async {
+      account.dispose();
+      await sdk.close();
+    });
+    await account.initialize();
+    final FakeGoogleUser user = FakeGoogleUser();
+    sdk.events.add(GoogleSignInAuthenticationEventSignIn(user: user));
+    final int oldSession = account.driveSessionGeneration;
+    expect(account.isDriveSessionCurrent(oldSession), isTrue);
+    final Future<bool> oldAuth = account.signInInteractively();
+    await account.signOut();
+    sdk.events.add(GoogleSignInAuthenticationEventSignIn(user: user));
+    sdk.authentication.completeError(StateError('stale auth failure'));
+    expect(await oldAuth, isFalse);
+    expect(account.status, GoogleAccountStatus.guest);
+    expect(account.signedIn, isFalse);
+    sdk.authentication = Completer<GoogleSignInAccount>();
+    final Future<bool> newAuth = account.signInInteractively();
+    sdk.events.add(GoogleSignInAuthenticationEventSignIn(user: user));
+    expect(account.signedIn, isFalse);
+    sdk.authentication.complete(user);
+    expect(await newAuth, isTrue);
+    expect(account.isDriveSessionCurrent(oldSession), isFalse);
+    final int reconnectSession = account.driveSessionGeneration;
+    expect(account.isDriveSessionCurrent(reconnectSession), isTrue);
+    sdk.events.add(GoogleSignInAuthenticationEventSignIn(user: FakeGoogleUser()));
+    expect(account.isDriveSessionCurrent(reconnectSession), isTrue);
+    final FakeGoogleUser otherUser = FakeGoogleUser('synthetic-other');
+    sdk.events.add(GoogleSignInAuthenticationEventSignIn(user: otherUser));
+    expect(account.isDriveSessionCurrent(reconnectSession), isFalse);
+    expect(account.status, GoogleAccountStatus.guest);
+    expect(account.signedIn, isFalse);
+    sdk.events.add(GoogleSignInAuthenticationEventSignIn(user: otherUser));
+    expect(account.signedIn, isFalse);
+    sdk.authentication = Completer<GoogleSignInAccount>();
+    final Future<bool> otherAuth = account.signInInteractively();
+    sdk.authentication.complete(otherUser);
+    expect(await otherAuth, isTrue);
+    expect(account.account?.id, otherUser.id);
+    expect(account.isDriveSessionCurrent(reconnectSession), isFalse);
+    expect(account.isDriveSessionCurrent(account.driveSessionGeneration), isTrue);
+  });
+
+  test('Drive upload suppresses PATCH/POST after delayed list changes session', () async {
+    final TestGoogleAccount account = TestGoogleAccount();
+    final Completer<http.Response> listing = Completer<http.Response>();
+    final Completer<void> listed = Completer<void>();
+    final List<String> methods = <String>[];
+    final GoogleDriveBackupService drive = GoogleDriveBackupService(
+      accountController: account,
+      client: MockClient((http.Request request) async {
+        methods.add(request.method);
+        listed.complete();
+        return listing.future;
+      }),
+    );
+    addTearDown(() { drive.dispose(); account.dispose(); });
+    final Future<void> upload = drive.upload(TasteBackupPayload(
+      favoriteRecipeIds: <String>{'A'}, metricUnits: true, languageCode: null,
+      createdAtUtc: DateTime.utc(2026, 12, 31),
+    ));
+    final Future<void> assertion = expectLater(upload, throwsA(
+      isA<DriveBackupException>().having((e) => e.code, 'code', 'drive_session_changed'),
+    ));
+    await listed.future;
+    account.changeSession(signedIn: true);
+    listing.complete(http.Response('{"files":[{"id":"synthetic"}]}', 200));
+    await assertion;
+    expect(methods, <String>['GET']);
+  });
+
+  test('Drive download rejects payload if signout occurs during media GET', () async {
+    final TestGoogleAccount account = TestGoogleAccount();
+    final Completer<http.Response> media = Completer<http.Response>();
+    final Completer<void> requested = Completer<void>();
+    final GoogleDriveBackupService drive = GoogleDriveBackupService(
+      accountController: account,
+      client: MockClient((http.Request request) async {
+        if (request.url.queryParameters['alt'] != 'media') {
+          return http.Response('{"files":[{"id":"synthetic"}]}', 200);
+        }
+        requested.complete();
+        return media.future;
+      }),
+    );
+    addTearDown(() { drive.dispose(); account.dispose(); });
+    final Future<TasteBackupPayload?> download = drive.downloadLatest();
+    final Future<void> assertion = expectLater(download, throwsA(
+      isA<DriveBackupException>().having((e) => e.code, 'code', 'drive_session_changed'),
+    ));
+    await requested.future;
+    account.changeSession(signedIn: false);
+    media.complete(http.Response(TasteBackupPayload(
+      favoriteRecipeIds: <String>{'A'}, metricUnits: true, languageCode: null,
+      createdAtUtc: DateTime.utc(2026, 12, 31),
+    ).encode(), 200));
+    await assertion;
+  });
+
+  test('restore fences queued recovery before saving stale account data', () async {
+    final PendingRecoveryStore store = PendingRecoveryStore();
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2, catalogVersion: 2,
+        recipes: <Recipe>[_recipe('A'), _recipe('B')],
+      ),
+    );
+    final AppSettingsController settings = AppSettingsController(store);
+    final TestGoogleAccount account = TestGoogleAccount();
+    final DelayedBackupService drive = DelayedBackupService();
+    final ProfileSyncController sync = ProfileSyncController(
+      accountController: account, driveBackupService: drive,
+      recipeController: controller, settingsController: settings,
+    );
+    addTearDown(() { sync.dispose(); drive.dispose(); account.dispose();
+      settings.dispose(); controller.dispose(); });
+    await controller.initialize();
+    await settings.initialize();
+    await expectLater(controller.setFavorite('A', true), throwsStateError);
+    store.gateReads = true;
+    final Future<void> restore = sync.restoreLatest();
+    drive.download.complete(TasteBackupPayload(
+      favoriteRecipeIds: <String>{'B'}, metricUnits: false,
+      languageCode: 'fr', createdAtUtc: DateTime.utc(2026, 12, 31),
+    ));
+    await store.readStarted.future;
+    account.changeSession(signedIn: false);
+    store.readGate.complete();
+    await restore;
+    expect(sync.errorCode, 'drive_session_changed');
+    expect(store.favorites, <String>{'A'});
+    expect(store.metric, isTrue);
+    expect(store.language, isNull);
   });
 
   test('settings backup application persists for reload', () async {
