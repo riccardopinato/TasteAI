@@ -26,9 +26,18 @@ class GoogleDriveBackupService {
   final GoogleAccountController _accountController;
   final http.Client _client;
 
+  void _requireSession(int session) {
+    if (!_accountController.isDriveSessionCurrent(session)) {
+      throw const DriveBackupException('drive_session_changed');
+    }
+  }
+
   Future<void> upload(TasteBackupPayload payload) async {
+    final int session = _accountController.driveSessionGeneration;
     final Map<String, String> headers = await _authorizedHeaders();
+    _requireSession(session);
     final String? existingId = await _latestBackupFileId(headers);
+    _requireSession(session);
 
     if (existingId != null) {
       final http.Response response = await _client.patch(
@@ -42,6 +51,7 @@ class GoogleDriveBackupService {
         },
         body: payload.encode(),
       );
+      _requireSession(session);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw DriveBackupException(
           'update_http_${response.statusCode}',
@@ -80,6 +90,7 @@ class GoogleDriveBackupService {
       },
       body: body,
     );
+    _requireSession(session);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw DriveBackupException(
         'create_http_${response.statusCode}',
@@ -88,8 +99,11 @@ class GoogleDriveBackupService {
   }
 
   Future<TasteBackupPayload?> downloadLatest() async {
+    final int session = _accountController.driveSessionGeneration;
     final Map<String, String> headers = await _authorizedHeaders();
+    _requireSession(session);
     final String? fileId = await _latestBackupFileId(headers);
+    _requireSession(session);
     if (fileId == null) return null;
 
     final http.Response response = await _client.get(
@@ -99,6 +113,7 @@ class GoogleDriveBackupService {
       ),
       headers: headers,
     );
+    _requireSession(session);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw DriveBackupException(
         'download_http_${response.statusCode}',
