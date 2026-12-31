@@ -52,6 +52,22 @@ class GoogleAccountController extends ChangeNotifier {
   GoogleAccountStatus _status = GoogleAccountStatus.notConfigured;
   String _errorCode = '';
   bool _initialized = false;
+  int _driveSessionGeneration = 0;
+  bool _signingOut = false;
+  int _signOutEpoch = 0;
+  bool _interactiveInFlight = false;
+  bool _requireExplicitSignIn = false;
+  bool _hasExplicitlySignedOut = false;
+
+  int get driveSessionGeneration => _driveSessionGeneration;
+
+  bool isDriveSessionCurrent(int generation) =>
+      signedIn && !_signingOut && generation == driveSessionGeneration;
+
+  void _setAccount(GoogleSignInAccount? next) {
+    if (_account?.id != next?.id) _driveSessionGeneration++;
+    _account = next;
+  }
 
   bool get configured =>
       _clientId.trim().isNotEmpty || _serverClientId.trim().isNotEmpty;
@@ -80,6 +96,7 @@ class GoogleAccountController extends ChangeNotifier {
       return;
     }
 
+    final int initializeEpoch = _signOutEpoch;
     _status = GoogleAccountStatus.initializing;
     _errorCode = '';
     notifyListeners();
@@ -99,10 +116,12 @@ class GoogleAccountController extends ChangeNotifier {
       notifyListeners();
       await _signIn.attemptLightweightAuthentication();
     } on GoogleSignInException catch (error) {
+      if (initializeEpoch != _signOutEpoch || _interactiveInFlight) return;
       _status = GoogleAccountStatus.error;
       _errorCode = error.code.name;
       notifyListeners();
     } catch (_) {
+      if (initializeEpoch != _signOutEpoch || _interactiveInFlight) return;
       _status = GoogleAccountStatus.error;
       _errorCode = 'initialization_failed';
       notifyListeners();
@@ -111,7 +130,7 @@ class GoogleAccountController extends ChangeNotifier {
 
   Future<bool> signInInteractively() async {
     if (!_initialized) await initialize();
-    if (!configured) return false;
+    if (!configured || _signingOut || _interactiveInFlight) return false;
     if (!_signIn.supportsAuthenticate()) {
       _status = GoogleAccountStatus.unsupported;
       _errorCode = 'interactive_auth_unsupported';
@@ -120,13 +139,18 @@ class GoogleAccountController extends ChangeNotifier {
     }
 
     _errorCode = '';
+    final int signOutEpoch = _signOutEpoch;
+    _interactiveInFlight = true;
     try {
       final GoogleSignInAccount account = await _signIn.authenticate();
-      _account = account;
+      if (_signingOut || signOutEpoch != _signOutEpoch) return false;
+      _requireExplicitSignIn = false;
+      _setAccount(account);
       _status = GoogleAccountStatus.signedIn;
       notifyListeners();
       return true;
     } on GoogleSignInException catch (error) {
+      if (signOutEpoch != _signOutEpoch) return false;
       _errorCode = error.code.name;
       if (error.code != GoogleSignInExceptionCode.canceled) {
         _status = GoogleAccountStatus.error;
@@ -134,43 +158,57 @@ class GoogleAccountController extends ChangeNotifier {
       notifyListeners();
       return false;
     } catch (_) {
+      if (signOutEpoch != _signOutEpoch) return false;
       _status = GoogleAccountStatus.error;
       _errorCode = 'authentication_failed';
       notifyListeners();
       return false;
+    } finally {
+      _interactiveInFlight = false;
     }
   }
 
   Future<void> signOut() async {
-    if (!_initialized) return;
+    if (!_initialized || _signingOut) return;
+    _signingOut = true;
+    _signOutEpoch++;
+    _requireExplicitSignIn = true;
+    _hasExplicitlySignedOut = true;
+    _setAccount(null);
+    _status = GoogleAccountStatus.guest;
+    _errorCode = '';
+    notifyListeners();
     try {
       await _signIn.signOut();
     } finally {
-      _account = null;
-      _status = GoogleAccountStatus.guest;
-      _errorCode = '';
+      _signingOut = false;
       notifyListeners();
     }
   }
 
   Future<Map<String, String>?> authorizeDriveHeaders() async {
     final GoogleSignInAccount? account = _account;
-    if (account == null) return null;
+    final int generation = driveSessionGeneration;
+    if (account == null || !isDriveSessionCurrent(generation)) return null;
 
     try {
       Map<String, String>? headers =
           await account.authorizationClient.authorizationHeaders(driveScopes);
+      if (!isDriveSessionCurrent(generation)) return null;
       if (headers != null) return headers;
 
       await account.authorizationClient.authorizeScopes(driveScopes);
+      if (!isDriveSessionCurrent(generation)) return null;
       headers =
           await account.authorizationClient.authorizationHeaders(driveScopes);
-      return headers;
+      return isDriveSessionCurrent(generation) ? headers : null;
     } on GoogleSignInException catch (error) {
+      if (!isDriveSessionCurrent(generation)) return null;
       _errorCode = error.code.name;
       notifyListeners();
       return null;
     } catch (_) {
+      if (!isDriveSessionCurrent(generation)) return null;
       _errorCode = 'drive_authorization_failed';
       notifyListeners();
       return null;
@@ -181,10 +219,28 @@ class GoogleAccountController extends ChangeNotifier {
     GoogleSignInAuthenticationEvent event,
   ) {
     if (event is GoogleSignInAuthenticationEventSignIn) {
-      _account = event.user;
+      // Stream events carry no request ticket. After an explicit logout,
+      // only a new interactive authentication result can establish identity.
+      if (_signingOut || _interactiveInFlight) return;
+      if (_hasExplicitlySignedOut) {
+        // A duplicate event does not invalidate the admitted session.
+        // A different identity may mean the SDK switched accounts, so
+        // revoke the old local session without admitting the new identity.
+        if (_account != null && _account!.id != event.user.id) {
+          _signOutEpoch++;
+          _requireExplicitSignIn = true;
+          _setAccount(null);
+          _status = GoogleAccountStatus.guest;
+          _errorCode = '';
+          notifyListeners();
+        }
+        return;
+      }
+      _setAccount(event.user);
       _status = GoogleAccountStatus.signedIn;
     } else if (event is GoogleSignInAuthenticationEventSignOut) {
-      _account = null;
+      if (!_signingOut) _signOutEpoch++;
+      _setAccount(null);
       _status = GoogleAccountStatus.guest;
     }
     _errorCode = '';
@@ -192,7 +248,8 @@ class GoogleAccountController extends ChangeNotifier {
   }
 
   void _handleAuthenticationError(Object error) {
-    _account = null;
+    if (_signingOut || _interactiveInFlight || _requireExplicitSignIn) return;
+    _setAccount(null);
     _status = GoogleAccountStatus.error;
     _errorCode = error is GoogleSignInException
         ? error.code.name
@@ -202,6 +259,9 @@ class GoogleAccountController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _driveSessionGeneration++;
+    _signOutEpoch++;
+    _setAccount(null);
     _subscription?.cancel();
     super.dispose();
   }

@@ -115,6 +115,7 @@ class RecipeController extends ChangeNotifier {
   Future<void> replaceFavorites(
     Set<String> ids, {
     int? expectedGeneration,
+    void Function()? beforeWrite,
   }) {
     if (expectedGeneration != null &&
         expectedGeneration != _favoriteMutationGeneration) {
@@ -122,6 +123,7 @@ class RecipeController extends ChangeNotifier {
     }
     final Set<String> requested = Set<String>.of(ids);
     return _mutateFavorites(() {
+      beforeWrite?.call();
       final Set<String> validIds = _recipes
           .map((Recipe recipe) => recipe.id)
           .toSet();
