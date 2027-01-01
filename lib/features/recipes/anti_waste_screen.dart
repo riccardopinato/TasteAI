@@ -27,6 +27,22 @@ class _AntiWasteScreenState extends State<AntiWasteScreen> {
   final TextEditingController _inputController = TextEditingController();
   List<AntiWasteSuggestion> _suggestions = const <AntiWasteSuggestion>[];
   bool _searched = false;
+  String? _analyzedLanguageCode;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final String languageCode = Localizations.localeOf(context).languageCode;
+    if (_searched && _analyzedLanguageCode != languageCode) {
+      _clearSuggestions();
+    }
+  }
+
+  void _clearSuggestions() {
+    _searched = false;
+    _suggestions = const <AntiWasteSuggestion>[];
+    _analyzedLanguageCode = null;
+  }
 
   @override
   void dispose() {
@@ -55,6 +71,9 @@ class _AntiWasteScreenState extends State<AntiWasteScreen> {
         const SizedBox(height: 18),
         TextField(
           controller: _inputController,
+          onChanged: (_) {
+            if (_searched) setState(_clearSuggestions);
+          },
           minLines: 2,
           maxLines: 4,
           textInputAction: TextInputAction.done,
@@ -125,6 +144,7 @@ class _AntiWasteScreenState extends State<AntiWasteScreen> {
     setState(() {
       _searched = true;
       _suggestions = results;
+      _analyzedLanguageCode = languageCode;
     });
   }
 }
