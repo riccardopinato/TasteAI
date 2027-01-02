@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:taste_ai/app/app_settings_controller.dart';
 import 'package:taste_ai/data/preferences/app_preferences_store.dart';
 import 'package:taste_ai/data/sync/google_drive_backup_service.dart';
@@ -14,7 +15,7 @@ import 'package:taste_ai/domain/recipe/recipe.dart';
 import 'package:taste_ai/domain/recipe/recipe_catalog.dart';
 import 'package:taste_ai/features/recipes/recipe_controller.dart';
 
-class MemoryStore implements AppPreferencesStore {
+class MemoryStore implements GuardedFavoritePreferencesStore {
   Set<String> favorites = <String>{};
   bool metric = true;
   String? language;
@@ -41,6 +42,43 @@ class MemoryStore implements AppPreferencesStore {
   @override
   Future<void> saveRecipeSearchIndex(String encodedIndex) async =>
       index = encodedIndex;
+
+  @override
+  Future<void> saveFavoriteIdsGuarded(
+    Set<String> ids, void Function() beforeWrite,
+  ) {
+    beforeWrite();
+    return saveFavoriteIds(ids);
+  }
+}
+
+class QueuedRestoreStore extends MemoryStore {
+  final Completer<void> favoriteQueued = Completer<void>();
+  final Completer<void> favoriteReady = Completer<void>();
+
+  @override
+  Future<void> saveFavoriteIdsGuarded(
+    Set<String> ids, void Function() beforeWrite,
+  ) async {
+    favoriteQueued.complete();
+    await favoriteReady.future;
+    await super.saveFavoriteIdsGuarded(ids, beforeWrite);
+  }
+}
+
+class DispatchedRestoreStore extends MemoryStore {
+  final Completer<void> dispatched = Completer<void>();
+  final Completer<void> committed = Completer<void>();
+
+  @override
+  Future<void> saveFavoriteIdsGuarded(
+    Set<String> ids, void Function() beforeWrite,
+  ) async {
+    beforeWrite();
+    dispatched.complete();
+    await committed.future;
+    await saveFavoriteIds(ids);
+  }
 }
 
 class PendingFavoriteStore extends MemoryStore {
@@ -204,6 +242,7 @@ Recipe _recipe(String id) => Recipe(
     );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('restored favorites are filtered against the local catalog', () async {
     final MemoryStore store = MemoryStore();
     final RecipeController controller = RecipeController(
@@ -606,4 +645,112 @@ void main() {
     expect(store.language, 'fr');
     settings.dispose();
   });
+  test('real preferences store rejects undispatched guarded favorite write', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'tasteai.favorite_ids.v1': <String>['A'],
+    });
+    final SharedPreferencesAppPreferencesStore store =
+        SharedPreferencesAppPreferencesStore();
+    bool authorized = true;
+    void guard() {
+      if (!authorized) throw const DriveBackupException('drive_session_changed');
+    }
+    final Future<void> favorite =
+        store.saveFavoriteIdsGuarded(<String>{'B'}, guard);
+    final Future<void> check =
+        expectLater(favorite, throwsA(isA<DriveBackupException>()));
+    // The global serialized store schedules actual writes asynchronously.
+    authorized = false;
+    await check;
+    expect(await store.loadFavoriteIds(), <String>{'A'});
+
+    authorized = true;
+    await store.saveFavoriteIdsGuarded(<String>{'B'}, guard);
+    expect(await store.loadFavoriteIds(), <String>{'B'});
+  });
+
+  for (final bool changeAccount in <bool>[true, false]) {
+    test('queued restore rejects ${changeAccount ? "account switch" : "local edit"} before dispatch', () async {
+      final QueuedRestoreStore store = QueuedRestoreStore()
+        ..favorites = <String>{'A'};
+      final RecipeController controller = RecipeController(
+        preferencesStore: store,
+        catalogLoader: () async => RecipeCatalog(
+          schemaVersion: 2, catalogVersion: 2,
+          recipes: <Recipe>[_recipe('A'), _recipe('B')],
+        ),
+      );
+      final AppSettingsController settings = AppSettingsController(store);
+      final TestGoogleAccount account = TestGoogleAccount();
+      final DelayedBackupService drive = DelayedBackupService();
+      final ProfileSyncController sync = ProfileSyncController(
+        accountController: account, driveBackupService: drive,
+        recipeController: controller, settingsController: settings,
+      );
+      addTearDown(() { sync.dispose(); drive.dispose(); account.dispose();
+        settings.dispose(); controller.dispose(); });
+      await controller.initialize();
+      await settings.initialize();
+      final Future<void> restore = sync.restoreLatest();
+      drive.download.complete(TasteBackupPayload(
+        favoriteRecipeIds: <String>{'B'}, metricUnits: false,
+        languageCode: 'fr', createdAtUtc: DateTime.utc(2026, 12, 31),
+      ));
+      await store.favoriteQueued.future;
+      if (changeAccount) account.changeSession(signedIn: true);
+      final Future<void> edit = controller.setFavorite('B', true);
+      store.favoriteReady.complete();
+      await restore;
+      await edit;
+      expect(sync.errorCode, changeAccount
+          ? 'drive_session_changed'
+          : 'favorites_changed_during_restore');
+      expect(store.favorites, <String>{'A', 'B'});
+      expect(controller.favoriteIds, <String>{'A', 'B'});
+      expect(store.metric, isTrue);
+      expect(store.language, isNull);
+    });
+  }
+
+  test('already dispatched restore commits locally; later local edit wins and settings do not start', () async {
+    final DispatchedRestoreStore store = DispatchedRestoreStore()
+      ..favorites = <String>{'A'};
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2, catalogVersion: 2,
+        recipes: <Recipe>[_recipe('A'), _recipe('B')],
+      ),
+    );
+    final AppSettingsController settings = AppSettingsController(store);
+    final TestGoogleAccount account = TestGoogleAccount();
+    final DelayedBackupService drive = DelayedBackupService();
+    final ProfileSyncController sync = ProfileSyncController(
+      accountController: account, driveBackupService: drive,
+      recipeController: controller, settingsController: settings,
+    );
+    addTearDown(() { sync.dispose(); drive.dispose(); account.dispose();
+      settings.dispose(); controller.dispose(); });
+    await controller.initialize();
+    await settings.initialize();
+    final Future<void> restore = sync.restoreLatest();
+    drive.download.complete(TasteBackupPayload(
+      favoriteRecipeIds: <String>{'B'}, metricUnits: false,
+      languageCode: 'fr', createdAtUtc: DateTime.utc(2026, 12, 31),
+    ));
+    await store.dispatched.future;
+    account.changeSession(signedIn: false);
+    final Future<void> edit = controller.setFavorite('A', true);
+    store.committed.complete();
+    await restore;
+    await edit;
+    // A write already dispatched before invalidation is not rolled back.
+    // The actor publishes its confirmed result, then applies the newer edit.
+    expect(sync.errorCode, 'drive_session_changed');
+    expect(store.favorites, <String>{'A', 'B'});
+    expect(controller.favoriteIds, <String>{'A', 'B'});
+    expect(store.metric, isTrue);
+    expect(store.language, isNull);
+  });
+
 }

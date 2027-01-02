@@ -11,7 +11,18 @@ abstract interface class AppPreferencesStore {
   Future<void> saveRecipeSearchIndex(String encodedIndex);
 }
 
-class SharedPreferencesAppPreferencesStore implements AppPreferencesStore {
+/// A restore-only capability: check caller authority at actual favorite
+/// write dispatch, after waiting for the store queue and platform setup.
+/// Plain stores remain supported for ordinary local writes.
+abstract interface class GuardedFavoritePreferencesStore
+    implements AppPreferencesStore {
+  Future<void> saveFavoriteIdsGuarded(
+    Set<String> ids, void Function() beforeWrite,
+  );
+}
+
+class SharedPreferencesAppPreferencesStore
+    implements GuardedFavoritePreferencesStore {
   static const String _favoritesKey = 'tasteai.favorite_ids.v1';
   static const String _metricKey = 'tasteai.metric_units.v1';
   static const String _languageKey = 'tasteai.language_code.v1';
@@ -59,10 +70,17 @@ class SharedPreferencesAppPreferencesStore implements AppPreferencesStore {
   });
 
   @override
-  Future<void> saveFavoriteIds(Set<String> ids) {
+  Future<void> saveFavoriteIds(Set<String> ids) =>
+      saveFavoriteIdsGuarded(ids, () {});
+
+  @override
+  Future<void> saveFavoriteIdsGuarded(
+    Set<String> ids, void Function() beforeWrite,
+  ) {
     final List<String> sorted = ids.toList()..sort();
     return _serialized(() async {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
+      beforeWrite();
       if (!await prefs.setStringList(_favoritesKey, sorted)) {
         throw StateError('Unable to persist favorite IDs');
       }
