@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:taste_ai/domain/search/full_text_recipe_index.dart';
 import 'package:taste_ai/data/preferences/app_preferences_store.dart';
 import 'package:taste_ai/domain/recipe/recipe.dart';
+import 'package:taste_ai/domain/search/full_text_recipe_index.dart';
 import 'package:taste_ai/domain/search/unified_recipe_retrieval_service.dart';
 
 class MemoryStore implements AppPreferencesStore {

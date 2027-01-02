@@ -8,16 +8,16 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:taste_ai/app/app_settings_controller.dart';
 import 'package:taste_ai/core/l10n/app_strings.dart';
-import 'package:taste_ai/data/premium/premium_controller.dart';
 import 'package:taste_ai/data/preferences/app_preferences_store.dart';
+import 'package:taste_ai/data/premium/premium_controller.dart';
 import 'package:taste_ai/data/sync/google_drive_backup_service.dart';
 import 'package:taste_ai/data/sync/profile_sync_controller.dart';
 import 'package:taste_ai/domain/account/google_account_controller.dart';
 import 'package:taste_ai/domain/backup/taste_backup_payload.dart';
 import 'package:taste_ai/domain/recipe/recipe.dart';
 import 'package:taste_ai/domain/recipe/recipe_catalog.dart';
-import 'package:taste_ai/features/recipes/recipe_controller.dart';
 import 'package:taste_ai/features/recipes/profile_screen.dart';
+import 'package:taste_ai/features/recipes/recipe_controller.dart';
 
 import 'premium_controller_test.dart' show FakePremiumService;
 
