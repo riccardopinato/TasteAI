@@ -178,6 +178,16 @@ class _ProfileBody extends StatelessWidget {
             ),
           ),
         ),
+        if (syncController.status == ProfileSyncStatus.error &&
+            syncController.restoreMayBePartial) ...<Widget>[
+          const SizedBox(height: 14),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(strings.restoreMayBePartial),
+            ),
+          ),
+        ],
         if (account != null) ...<Widget>[
           const SizedBox(height: 14),
           Card(
@@ -227,10 +237,11 @@ class _ProfileBody extends StatelessWidget {
                   if (syncController.status ==
                       ProfileSyncStatus.error) ...<Widget>[
                     const SizedBox(height: 10),
-                    Text(syncController.errorCode ==
-                            'favorites_changed_during_restore'
-                        ? strings.favoriteRestoreConflict
-                        : strings.syncError),
+                    Text(switch (syncController.errorCode) {
+                      'favorites_changed_during_restore' => strings.favoriteRestoreConflict,
+                      'settings_changed_during_restore' => strings.settingsRestoreConflict,
+                      _ => strings.syncError,
+                    }),
                   ],
                 ],
               ),
@@ -273,10 +284,15 @@ class _ProfileBody extends StatelessWidget {
                       child: Text('Português'),
                     ),
                   ],
-                  onChanged: (String? value) {
-                    settings.setLanguageCode(
-                      value == 'system' ? null : value,
-                    );
+                  onChanged: (String? value) async {
+                    try {
+                      await settings.setLanguageCode(
+                        value == 'system' ? null : value,
+                      );
+                    } catch (_) {
+                      // Settings controller exposes authoritative-read/write
+                      // status below; no unhandled async UI exception.
+                    }
                   },
                 ),
               ),
@@ -290,8 +306,20 @@ class _ProfileBody extends StatelessWidget {
                       : strings.imperial,
                 ),
                 value: settings.metricUnits,
-                onChanged: settings.setMetricUnits,
+                onChanged: (bool value) async {
+                  try {
+                    await settings.setMetricUnits(value);
+                  } catch (_) {
+                    // The controller retains the last confirmed state and
+                    // exposes a warning when persistence is unresolved.
+                  }
+                },
               ),
+              if (settings.readRequired || settings.writeFailed)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(strings.settingsWriteWarning),
+                ),
             ],
           ),
         ),

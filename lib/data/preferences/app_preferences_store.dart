@@ -11,7 +11,31 @@ abstract interface class AppPreferencesStore {
   Future<void> saveRecipeSearchIndex(String encodedIndex);
 }
 
-class SharedPreferencesAppPreferencesStore implements AppPreferencesStore {
+/// A restore-only capability: check caller authority at actual favorite
+/// write dispatch, after waiting for the store queue and platform setup.
+/// Plain stores remain supported for ordinary local writes.
+abstract interface class GuardedFavoritePreferencesStore
+    implements AppPreferencesStore {
+  Future<void> saveFavoriteIdsGuarded(
+    Set<String> ids, void Function() beforeWrite,
+  );
+}
+
+/// Check restore authority at actual settings dispatch, after the store's
+/// shared queue and asynchronous platform setup. Ordinary stores can still
+/// support local settings writes using AppPreferencesStore.
+abstract interface class GuardedSettingsPreferencesStore
+    implements AppPreferencesStore {
+  Future<void> saveMetricUnitsGuarded(
+    bool value, void Function() beforeWrite,
+  );
+  Future<void> saveLanguageCodeGuarded(
+    String? value, void Function() beforeWrite,
+  );
+}
+
+class SharedPreferencesAppPreferencesStore
+    implements GuardedFavoritePreferencesStore, GuardedSettingsPreferencesStore {
   static const String _favoritesKey = 'tasteai.favorite_ids.v1';
   static const String _metricKey = 'tasteai.metric_units.v1';
   static const String _languageKey = 'tasteai.language_code.v1';
@@ -43,12 +67,14 @@ class SharedPreferencesAppPreferencesStore implements AppPreferencesStore {
   @override
   Future<bool> loadMetricUnits() => _serialized(() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     return prefs.getBool(_metricKey) ?? true;
   });
 
   @override
   Future<String?> loadLanguageCode() => _serialized(() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     return prefs.getString(_languageKey);
   });
 
@@ -59,10 +85,17 @@ class SharedPreferencesAppPreferencesStore implements AppPreferencesStore {
   });
 
   @override
-  Future<void> saveFavoriteIds(Set<String> ids) {
+  Future<void> saveFavoriteIds(Set<String> ids) =>
+      saveFavoriteIdsGuarded(ids, () {});
+
+  @override
+  Future<void> saveFavoriteIdsGuarded(
+    Set<String> ids, void Function() beforeWrite,
+  ) {
     final List<String> sorted = ids.toList()..sort();
     return _serialized(() async {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
+      beforeWrite();
       if (!await prefs.setStringList(_favoritesKey, sorted)) {
         throw StateError('Unable to persist favorite IDs');
       }
@@ -70,19 +103,34 @@ class SharedPreferencesAppPreferencesStore implements AppPreferencesStore {
   }
 
   @override
-  Future<void> saveMetricUnits(bool metricUnits) => _serialized(() async {
+  Future<void> saveMetricUnits(bool metricUnits) =>
+      saveMetricUnitsGuarded(metricUnits, () {});
+
+  @override
+  Future<void> saveMetricUnitsGuarded(
+    bool value, void Function() beforeWrite,
+  ) => _serialized(() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_metricKey, metricUnits);
+    beforeWrite();
+    if (!await prefs.setBool(_metricKey, value)) {
+      throw StateError('Unable to persist metric units');
+    }
   });
 
   @override
-  Future<void> saveLanguageCode(String? languageCode) => _serialized(() async {
+  Future<void> saveLanguageCode(String? languageCode) =>
+      saveLanguageCodeGuarded(languageCode, () {});
+
+  @override
+  Future<void> saveLanguageCodeGuarded(
+    String? value, void Function() beforeWrite,
+  ) => _serialized(() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    if (languageCode == null || languageCode.isEmpty) {
-      await prefs.remove(_languageKey);
-      return;
-    }
-    await prefs.setString(_languageKey, languageCode);
+    beforeWrite();
+    final bool saved = value == null || value.isEmpty
+        ? await prefs.remove(_languageKey)
+        : await prefs.setString(_languageKey, value);
+    if (!saved) throw StateError('Unable to persist language');
   });
 
   @override
