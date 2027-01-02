@@ -122,13 +122,26 @@ class RecipeController extends ChangeNotifier {
       return Future<void>.error(const FavoriteRestoreConflict());
     }
     final Set<String> requested = Set<String>.of(ids);
-    return _mutateFavorites(() {
+    // _mutateFavorites counts this submission synchronously. A later local
+    // edit invalidates an undispatched remote replacement.
+    final int? admittedGeneration = expectedGeneration == null
+        ? null
+        : _favoriteMutationGeneration + 1;
+    void guard() {
       beforeWrite?.call();
+      if (admittedGeneration != null &&
+          _favoriteMutationGeneration != admittedGeneration) {
+        throw const FavoriteRestoreConflict();
+      }
+    }
+    return _mutateFavorites(() {
+      guard();
       final Set<String> validIds = _recipes
           .map((Recipe recipe) => recipe.id)
           .toSet();
       return requested.where(validIds.contains).toSet();
-    });
+    }, beforeDispatch:
+        beforeWrite == null && expectedGeneration == null ? null : guard);
   }
 
   Future<void> toggleFavorite(String recipeId) =>
@@ -185,6 +198,7 @@ class RecipeController extends ChangeNotifier {
   Future<void> _mutateFavorites(
     Set<String> Function() nextIds, {
     bool skipUnchanged = false,
+    void Function()? beforeDispatch,
   }) {
     if (_disposed) {
       return Future<void>.error(StateError('RecipeController disposed'));
@@ -195,13 +209,30 @@ class RecipeController extends ChangeNotifier {
       await _recoverFavoritesIfRequired();
       final Set<String> next = Set<String>.unmodifiable(nextIds());
       if (skipUnchanged && setEquals(next, _favoriteIds)) return;
+      bool dispatched = false;
       try {
-        await _preferencesStore.saveFavoriteIds(next);
+        if (beforeDispatch == null) {
+          dispatched = true;
+          await _preferencesStore.saveFavoriteIds(next);
+        } else {
+          final AppPreferencesStore store = _preferencesStore;
+          if (store is! GuardedFavoritePreferencesStore) {
+            throw StateError('Restore store has no guarded write capability');
+          }
+          await store.saveFavoriteIdsGuarded(next, () {
+            beforeDispatch();
+            dispatched = true;
+          });
+        }
       } catch (_) {
-        _favoriteReadRequired = true;
+        // A rejected pre-dispatch guard made no write. Only a possibly
+        // dispatched failure needs the existing authoritative-read recovery.
+        if (dispatched) _favoriteReadRequired = true;
         rethrow;
       }
-      // Publish only the confirmed local write. A user action submitted
+      // Publish only the confirmed local write, even if its account has
+      // since changed: a dispatched write is not rolled back. Later local
+      // edits are serialized after it. A user action submitted
       // before dispose still saves without notifying disposed listeners.
       _favoriteIds = next;
       if (!_disposed) notifyListeners();
