@@ -1,21 +1,28 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:taste_ai/app/app_settings_controller.dart';
+import 'package:taste_ai/core/l10n/app_strings.dart';
 import 'package:taste_ai/data/preferences/app_preferences_store.dart';
+import 'package:taste_ai/data/premium/premium_controller.dart';
 import 'package:taste_ai/data/sync/google_drive_backup_service.dart';
 import 'package:taste_ai/data/sync/profile_sync_controller.dart';
 import 'package:taste_ai/domain/account/google_account_controller.dart';
 import 'package:taste_ai/domain/backup/taste_backup_payload.dart';
 import 'package:taste_ai/domain/recipe/recipe.dart';
 import 'package:taste_ai/domain/recipe/recipe_catalog.dart';
+import 'package:taste_ai/features/recipes/profile_screen.dart';
 import 'package:taste_ai/features/recipes/recipe_controller.dart';
 
-class MemoryStore implements GuardedFavoritePreferencesStore {
+import 'premium_controller_test.dart' show FakePremiumService;
+
+class MemoryStore
+    implements GuardedFavoritePreferencesStore, GuardedSettingsPreferencesStore {
   Set<String> favorites = <String>{};
   bool metric = true;
   String? language;
@@ -49,6 +56,124 @@ class MemoryStore implements GuardedFavoritePreferencesStore {
   ) {
     beforeWrite();
     return saveFavoriteIds(ids);
+  }
+
+  @override
+  Future<void> saveMetricUnitsGuarded(
+    bool value, void Function() beforeWrite,
+  ) {
+    beforeWrite();
+    return saveMetricUnits(value);
+  }
+
+  @override
+  Future<void> saveLanguageCodeGuarded(
+    String? value, void Function() beforeWrite,
+  ) {
+    beforeWrite();
+    return saveLanguageCode(value);
+  }
+}
+
+class QueuedSettingsStore extends MemoryStore {
+  QueuedSettingsStore({required this.holdLanguage});
+  final bool holdLanguage;
+  final Completer<void> queued = Completer<void>();
+  final Completer<void> ready = Completer<void>();
+  int metricDispatches = 0;
+  int languageDispatches = 0;
+
+  @override
+  Future<void> saveMetricUnitsGuarded(
+    bool value, void Function() beforeWrite,
+  ) async {
+    if (!holdLanguage) {
+      queued.complete();
+      await ready.future;
+    }
+    beforeWrite();
+    metricDispatches++;
+    await saveMetricUnits(value);
+  }
+
+  @override
+  Future<void> saveLanguageCodeGuarded(
+    String? value, void Function() beforeWrite,
+  ) async {
+    if (holdLanguage) {
+      queued.complete();
+      await ready.future;
+    }
+    beforeWrite();
+    languageDispatches++;
+    await saveLanguageCode(value);
+  }
+}
+
+class DispatchedMetricStore extends MemoryStore {
+  final Completer<void> dispatched = Completer<void>();
+  final Completer<void> committed = Completer<void>();
+  int guardedLanguageDispatches = 0;
+
+  @override
+  Future<void> saveMetricUnitsGuarded(
+    bool value, void Function() beforeWrite,
+  ) async {
+    beforeWrite();
+    dispatched.complete();
+    await committed.future;
+    await saveMetricUnits(value);
+  }
+
+  @override
+  Future<void> saveLanguageCodeGuarded(
+    String? value, void Function() beforeWrite,
+  ) async {
+    beforeWrite();
+    guardedLanguageDispatches++;
+    await saveLanguageCode(value);
+  }
+}
+
+class UncertainMetricStore extends MemoryStore {
+  bool failRead = false;
+  bool loseReply = true;
+  int languageWrites = 0;
+
+  @override
+  Future<bool> loadMetricUnits() async {
+    if (failRead) throw StateError('metric read unavailable');
+    return super.loadMetricUnits();
+  }
+
+  @override
+  Future<void> saveMetricUnits(bool value) async {
+    await super.saveMetricUnits(value);
+    if (loseReply) {
+      failRead = true;
+      throw StateError('metric write reply lost');
+    }
+  }
+
+  @override
+  Future<void> saveLanguageCode(String? value) async {
+    languageWrites++;
+    await super.saveLanguageCode(value);
+  }
+}
+
+class PendingLocalMetricStore extends MemoryStore {
+  final Completer<void> started = Completer<void>();
+  final Completer<void> ready = Completer<void>();
+  int writes = 0;
+
+  @override
+  Future<void> saveMetricUnits(bool value) async {
+    if (writes++ == 0) {
+      started.complete();
+      await ready.future;
+    }
+    await super.saveMetricUnits(value);
   }
 }
 
@@ -108,6 +233,19 @@ class TestGoogleAccount extends GoogleAccountController {
   void changeSession({required bool signedIn}) {
     generation++;
     active = signedIn;
+  }
+}
+
+class ProfileTestGoogleAccount extends TestGoogleAccount {
+  @override
+  GoogleAccountSnapshot? get account => active
+      ? const GoogleAccountSnapshot(id: 'test', email: 'test@example.invalid')
+      : null;
+
+  @override
+  void changeSession({required bool signedIn}) {
+    super.changeSession(signedIn: signedIn);
+    notifyListeners();
   }
 }
 
@@ -751,6 +889,365 @@ void main() {
     expect(controller.favoriteIds, <String>{'A', 'B'});
     expect(store.metric, isTrue);
     expect(store.language, isNull);
+  });
+
+  test('real preferences store rejects stale queued settings and accepts later valid writes', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'tasteai.metric_units.v1': true,
+      'tasteai.language_code.v1': 'it',
+    });
+    final SharedPreferencesAppPreferencesStore store =
+        SharedPreferencesAppPreferencesStore();
+    bool authorized = true;
+    void guard() {
+      if (!authorized) throw const DriveBackupException('drive_session_changed');
+    }
+    final Future<void> metric = store.saveMetricUnitsGuarded(false, guard);
+    final Future<void> language = store.saveLanguageCodeGuarded('fr', guard);
+    final Future<List<void>> checks = Future.wait<void>(<Future<void>>[
+      expectLater(metric, throwsA(isA<DriveBackupException>())),
+      expectLater(language, throwsA(isA<DriveBackupException>())),
+    ]);
+    authorized = false;
+    await checks;
+    expect(await store.loadMetricUnits(), isTrue);
+    expect(await store.loadLanguageCode(), 'it');
+
+    authorized = true;
+    await store.saveMetricUnitsGuarded(false, guard);
+    await store.saveLanguageCodeGuarded(null, guard);
+    expect(await store.loadMetricUnits(), isFalse);
+    expect(await store.loadLanguageCode(), isNull);
+  });
+
+  for (final bool holdLanguage in <bool>[false, true]) {
+    test('queued settings reject session change with holdLanguage=$holdLanguage', () async {
+      final QueuedSettingsStore store = QueuedSettingsStore(holdLanguage: holdLanguage)
+        ..favorites = <String>{'A'};
+      final RecipeController controller = RecipeController(
+        preferencesStore: store,
+        catalogLoader: () async => RecipeCatalog(
+          schemaVersion: 2, catalogVersion: 2,
+          recipes: <Recipe>[_recipe('A'), _recipe('B')],
+        ),
+      );
+      final AppSettingsController settings = AppSettingsController(store);
+      final TestGoogleAccount account = TestGoogleAccount();
+      final DelayedBackupService drive = DelayedBackupService();
+      final ProfileSyncController sync = ProfileSyncController(
+        accountController: account, driveBackupService: drive,
+        recipeController: controller, settingsController: settings,
+      );
+      addTearDown(() { sync.dispose(); drive.dispose(); account.dispose();
+        settings.dispose(); controller.dispose(); });
+      await controller.initialize();
+      await settings.initialize();
+      final Future<void> restore = sync.restoreLatest();
+      drive.download.complete(TasteBackupPayload(
+        favoriteRecipeIds: <String>{'B'}, metricUnits: false,
+        languageCode: 'fr', createdAtUtc: DateTime.utc(2026, 12, 31),
+      ));
+      await store.queued.future;
+      // First case is logout, second is another admitted account.
+      account.changeSession(signedIn: holdLanguage);
+      final Future<void> edit = settings.setLanguageCode('it');
+      store.ready.complete();
+      await restore;
+      await edit;
+      expect(sync.errorCode, 'drive_session_changed');
+      expect(sync.restoreMayBePartial, isTrue);
+      expect(store.favorites, <String>{'B'});
+      expect(controller.favoriteIds, <String>{'B'});
+      expect(store.metricDispatches, holdLanguage ? 1 : 0);
+      expect(store.metric, holdLanguage ? isFalse : isTrue);
+      expect(settings.metricUnits, store.metric);
+      expect(store.languageDispatches, 0);
+      expect(store.language, 'it');
+      expect(settings.languageCode, 'it');
+    });
+  }
+
+  test('settings edit during download blocks stale favorite and settings restore', () async {
+    final MemoryStore store = MemoryStore()..favorites = <String>{'A'};
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2, catalogVersion: 2,
+        recipes: <Recipe>[_recipe('A'), _recipe('B')],
+      ),
+    );
+    final AppSettingsController settings = AppSettingsController(store);
+    final TestGoogleAccount account = TestGoogleAccount();
+    final DelayedBackupService drive = DelayedBackupService();
+    final ProfileSyncController sync = ProfileSyncController(
+      accountController: account, driveBackupService: drive,
+      recipeController: controller, settingsController: settings,
+    );
+    addTearDown(() { sync.dispose(); drive.dispose(); account.dispose();
+      settings.dispose(); controller.dispose(); });
+    await controller.initialize();
+    await settings.initialize();
+    final Future<void> restore = sync.restoreLatest();
+    await settings.setLanguageCode('it');
+    drive.download.complete(TasteBackupPayload(
+      favoriteRecipeIds: <String>{'B'}, metricUnits: false,
+      languageCode: 'fr', createdAtUtc: DateTime.utc(2026, 12, 31),
+    ));
+    await restore;
+    expect(sync.errorCode, 'settings_changed_during_restore');
+    expect(sync.restoreMayBePartial, isFalse);
+    expect(store.favorites, <String>{'A'});
+    expect(controller.favoriteIds, <String>{'A'});
+    expect(store.metric, isTrue);
+    expect(settings.metricUnits, isTrue);
+    expect(store.language, 'it');
+    expect(settings.languageCode, 'it');
+  });
+
+  test('same-session local edit interrupts queued second setting without rollback', () async {
+    final QueuedSettingsStore store = QueuedSettingsStore(holdLanguage: true);
+    final AppSettingsController settings = AppSettingsController(store);
+    addTearDown(settings.dispose);
+    await settings.initialize();
+    final Future<void> restore = settings.applyBackup(
+      metricUnits: false, languageCode: 'fr',
+      expectedGeneration: settings.mutationGeneration, beforeWrite: () {},
+    );
+    final Future<void> conflict = expectLater(
+      restore, throwsA(isA<SettingsRestoreConflict>()),
+    );
+    await store.queued.future;
+    final Future<void> local = settings.setLanguageCode('it');
+    store.ready.complete();
+    await conflict;
+    await local;
+    expect(store.metric, isFalse);
+    expect(settings.metricUnits, isFalse);
+    expect(store.languageDispatches, 0);
+    expect(store.language, 'it');
+    expect(settings.languageCode, 'it');
+  });
+
+  test('already dispatched metric commits visibly, logout prevents language', () async {
+    final DispatchedMetricStore store = DispatchedMetricStore();
+    final AppSettingsController settings = AppSettingsController(store);
+    final TestGoogleAccount account = TestGoogleAccount();
+    addTearDown(() { settings.dispose(); account.dispose(); });
+    await settings.initialize();
+    final int session = account.driveSessionGeneration;
+    final Future<void> restore = settings.applyBackup(
+      metricUnits: false, languageCode: 'fr',
+      expectedGeneration: settings.mutationGeneration,
+      beforeWrite: () {
+        if (!account.isDriveSessionCurrent(session)) {
+          throw const DriveBackupException('drive_session_changed');
+        }
+      },
+    );
+    final Future<void> interrupted =
+        expectLater(restore, throwsA(isA<DriveBackupException>()));
+    await store.dispatched.future;
+    account.changeSession(signedIn: false);
+    store.committed.complete();
+    await interrupted;
+    expect(store.metric, isFalse);
+    expect(settings.metricUnits, isFalse);
+    expect(store.guardedLanguageDispatches, 0);
+    expect(store.language, isNull);
+    expect(settings.languageCode, isNull);
+  });
+
+  test('ambiguous setting write keeps last confirmed state and blocks until authoritative recovery', () async {
+    final UncertainMetricStore store = UncertainMetricStore();
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2, catalogVersion: 2,
+        recipes: <Recipe>[_recipe('A')],
+      ),
+    );
+    final AppSettingsController settings = AppSettingsController(store);
+    final TestGoogleAccount account = TestGoogleAccount();
+    final RecordingBackupService drive = RecordingBackupService();
+    final ProfileSyncController sync = ProfileSyncController(
+      accountController: account, driveBackupService: drive,
+      recipeController: controller, settingsController: settings,
+    );
+    addTearDown(() { sync.dispose(); drive.dispose(); account.dispose();
+      settings.dispose(); controller.dispose(); });
+    await controller.initialize();
+    await settings.initialize();
+    final Future<void> restore = sync.restoreLatest();
+    drive.download.complete(TasteBackupPayload(
+      favoriteRecipeIds: <String>{'A'}, metricUnits: false,
+      languageCode: 'fr', createdAtUtc: DateTime.utc(2026, 12, 31),
+    ));
+    await restore;
+    expect(sync.errorCode, 'restore_failed');
+    expect(sync.restoreMayBePartial, isTrue);
+    expect(store.metric, isFalse);
+    expect(settings.metricUnits, isTrue);
+    expect(settings.readRequired, isTrue);
+    expect(settings.writeFailed, isTrue);
+    expect(store.languageWrites, 0);
+    await expectLater(settings.setLanguageCode('it'), throwsStateError);
+    expect(store.languageWrites, 0);
+    await sync.backupNow();
+    expect(drive.uploads, isEmpty);
+    expect(sync.errorCode, 'backup_failed');
+
+    store.failRead = false;
+    store.loseReply = false;
+    await settings.setLanguageCode('it');
+    expect(settings.readRequired, isFalse);
+    expect(settings.writeFailed, isFalse);
+    expect(settings.metricUnits, isFalse);
+    expect(settings.languageCode, 'it');
+    expect(store.language, 'it');
+    expect(store.languageWrites, 1);
+    await sync.backupNow();
+    expect(drive.uploads.single.metricUnits, isFalse);
+    expect(drive.uploads.single.languageCode, 'it');
+  });
+
+  for (final bool changeAccount in <bool>[false, true]) {
+    test('backup snapshot orders local intents and gates session: changeAccount=$changeAccount', () async {
+      final PendingLocalMetricStore store = PendingLocalMetricStore();
+      final RecipeController controller = RecipeController(
+        preferencesStore: store,
+        catalogLoader: () async => RecipeCatalog(
+          schemaVersion: 2, catalogVersion: 2,
+          recipes: <Recipe>[_recipe('A')],
+        ),
+      );
+      final AppSettingsController settings = AppSettingsController(store);
+      final TestGoogleAccount account = TestGoogleAccount();
+      final RecordingBackupService drive = RecordingBackupService();
+      final ProfileSyncController sync = ProfileSyncController(
+        accountController: account, driveBackupService: drive,
+        recipeController: controller, settingsController: settings,
+      );
+      addTearDown(() { sync.dispose(); drive.dispose(); account.dispose();
+        settings.dispose(); controller.dispose(); });
+      await controller.initialize();
+      await settings.initialize();
+      final Future<void> first = settings.setMetricUnits(false);
+      await store.started.future;
+      expect(settings.metricUnits, isTrue); // confirmed, not optimistic
+      final Future<void> backup = sync.backupNow();
+      // This looks like a no-op against the current UI, but must be an
+      // explicit later intent after the pending false write commits.
+      final Future<void> second = settings.setMetricUnits(true);
+      if (changeAccount) account.changeSession(signedIn: true);
+      store.ready.complete();
+      await first;
+      await backup;
+      await second;
+      expect(store.writes, 2);
+      expect(store.metric, isTrue);
+      expect(settings.metricUnits, isTrue);
+      if (changeAccount) {
+        expect(drive.uploads, isEmpty);
+        expect(sync.errorCode, 'drive_session_changed');
+      } else {
+        expect(drive.uploads.single.metricUnits, isFalse);
+        expect(sync.status, ProfileSyncStatus.success);
+      }
+    });
+  }
+
+  test('unreadable local settings before restore leave favorites untouched', () async {
+    final UncertainMetricStore store = UncertainMetricStore()
+      ..favorites = <String>{'A'}
+      ..failRead = true;
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2, catalogVersion: 2,
+        recipes: <Recipe>[_recipe('A'), _recipe('B')],
+      ),
+    );
+    final AppSettingsController settings = AppSettingsController(store);
+    final TestGoogleAccount account = TestGoogleAccount();
+    final DelayedBackupService drive = DelayedBackupService();
+    final ProfileSyncController sync = ProfileSyncController(
+      accountController: account, driveBackupService: drive,
+      recipeController: controller, settingsController: settings,
+    );
+    addTearDown(() { sync.dispose(); drive.dispose(); account.dispose();
+      settings.dispose(); controller.dispose(); });
+    await controller.initialize();
+    await settings.initialize();
+    expect(settings.readRequired, isTrue);
+    final Future<void> restore = sync.restoreLatest();
+    drive.download.complete(TasteBackupPayload(
+      favoriteRecipeIds: <String>{'B'}, metricUnits: false,
+      languageCode: 'fr', createdAtUtc: DateTime.utc(2026, 12, 31),
+    ));
+    await restore;
+    expect(sync.errorCode, 'restore_failed');
+    expect(sync.restoreMayBePartial, isFalse);
+    expect(store.favorites, <String>{'A'});
+    expect(controller.favoriteIds, <String>{'A'});
+    expect(store.metric, isTrue);
+    expect(store.languageWrites, 0);
+  });
+
+  testWidgets('partial restore warning remains once after logout', (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final DispatchedMetricStore store = DispatchedMetricStore();
+    final RecipeController controller = RecipeController(
+      preferencesStore: store,
+      catalogLoader: () async => RecipeCatalog(
+        schemaVersion: 2, catalogVersion: 2,
+        recipes: <Recipe>[_recipe('A')],
+      ),
+    );
+    final AppSettingsController settings = AppSettingsController(store);
+    final ProfileTestGoogleAccount account = ProfileTestGoogleAccount();
+    final DelayedBackupService drive = DelayedBackupService();
+    final ProfileSyncController sync = ProfileSyncController(
+      accountController: account, driveBackupService: drive,
+      recipeController: controller, settingsController: settings,
+    );
+    final PremiumController premium =
+        PremiumController(service: FakePremiumService(isConfigured: false));
+    addTearDown(() { sync.dispose(); drive.dispose(); account.dispose();
+      settings.dispose(); controller.dispose(); premium.dispose(); });
+    await controller.initialize();
+    await settings.initialize();
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: const [AppStrings.delegate],
+      home: Scaffold(body: ProfileScreen(
+        settings: settings, recipeCount: 1, syncController: sync,
+        premiumController: premium, onOpenPremium: () {},
+      )),
+    ));
+    final String warning =
+        const AppStrings(Locale('en')).restoreMayBePartial;
+    expect(find.text(warning), findsNothing);
+    final Future<void> restore = sync.restoreLatest();
+    drive.download.complete(TasteBackupPayload(
+      favoriteRecipeIds: <String>{'A'}, metricUnits: false,
+      languageCode: 'fr', createdAtUtc: DateTime.utc(2026, 12, 31),
+    ));
+    await store.dispatched.future;
+    account.changeSession(signedIn: false);
+    store.committed.complete();
+    await restore;
+    await tester.pumpAndSettle();
+    expect(account.account, isNull);
+    expect(sync.status, ProfileSyncStatus.error);
+    expect(sync.restoreMayBePartial, isTrue);
+    expect(find.text(warning), findsOneWidget);
+    account.changeSession(signedIn: true);
+    await tester.pumpAndSettle();
+    expect(find.text(warning), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
 }
