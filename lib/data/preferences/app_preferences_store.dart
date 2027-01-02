@@ -21,8 +21,21 @@ abstract interface class GuardedFavoritePreferencesStore
   );
 }
 
+/// Check restore authority at actual settings dispatch, after the store's
+/// shared queue and asynchronous platform setup. Ordinary stores can still
+/// support local settings writes using AppPreferencesStore.
+abstract interface class GuardedSettingsPreferencesStore
+    implements AppPreferencesStore {
+  Future<void> saveMetricUnitsGuarded(
+    bool value, void Function() beforeWrite,
+  );
+  Future<void> saveLanguageCodeGuarded(
+    String? value, void Function() beforeWrite,
+  );
+}
+
 class SharedPreferencesAppPreferencesStore
-    implements GuardedFavoritePreferencesStore {
+    implements GuardedFavoritePreferencesStore, GuardedSettingsPreferencesStore {
   static const String _favoritesKey = 'tasteai.favorite_ids.v1';
   static const String _metricKey = 'tasteai.metric_units.v1';
   static const String _languageKey = 'tasteai.language_code.v1';
@@ -54,12 +67,14 @@ class SharedPreferencesAppPreferencesStore
   @override
   Future<bool> loadMetricUnits() => _serialized(() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     return prefs.getBool(_metricKey) ?? true;
   });
 
   @override
   Future<String?> loadLanguageCode() => _serialized(() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     return prefs.getString(_languageKey);
   });
 
@@ -88,19 +103,34 @@ class SharedPreferencesAppPreferencesStore
   }
 
   @override
-  Future<void> saveMetricUnits(bool metricUnits) => _serialized(() async {
+  Future<void> saveMetricUnits(bool metricUnits) =>
+      saveMetricUnitsGuarded(metricUnits, () {});
+
+  @override
+  Future<void> saveMetricUnitsGuarded(
+    bool value, void Function() beforeWrite,
+  ) => _serialized(() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_metricKey, metricUnits);
+    beforeWrite();
+    if (!await prefs.setBool(_metricKey, value)) {
+      throw StateError('Unable to persist metric units');
+    }
   });
 
   @override
-  Future<void> saveLanguageCode(String? languageCode) => _serialized(() async {
+  Future<void> saveLanguageCode(String? languageCode) =>
+      saveLanguageCodeGuarded(languageCode, () {});
+
+  @override
+  Future<void> saveLanguageCodeGuarded(
+    String? value, void Function() beforeWrite,
+  ) => _serialized(() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    if (languageCode == null || languageCode.isEmpty) {
-      await prefs.remove(_languageKey);
-      return;
-    }
-    await prefs.setString(_languageKey, languageCode);
+    beforeWrite();
+    final bool saved = value == null || value.isEmpty
+        ? await prefs.remove(_languageKey)
+        : await prefs.setString(_languageKey, value);
+    if (!saved) throw StateError('Unable to persist language');
   });
 
   @override
